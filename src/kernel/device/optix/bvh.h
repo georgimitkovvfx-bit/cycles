@@ -10,7 +10,9 @@
  * be kept "locked" to their meaning:
  *   uint p4 = visibility;
  *   uint p6 = pointer_pack_to_uint_0(ray);
- *   uint p7 = pointer_pack_to_uint_1(ray); */
+ *   uint p7 = pointer_pack_to_uint_1(ray);
+ * And p8: the hit's placement in a nested object out of the closest hit, the queried one into local hits
+ * (USD Nodes ADR 0082 › E5). */
 
 #pragma once
 
@@ -45,12 +47,42 @@ template<typename T> ccl_device_forceinline T *get_payload_ptr_6()
 
 ccl_device_forceinline int get_object_id()
 {
-#ifdef __OBJECT_MOTION__
+#if defined(__OBJECT_MOTION__) || defined(__INSTANCE_NESTING__)
   /* Always get the instance ID from the TLAS
-   * There might be a motion transform node between TLAS and BLAS which does not have one. */
+   * There might be a motion transform node between TLAS and BLAS which does not have one, and a nested object's
+   * levels lie between them (their ids are elements). */
   return optixGetInstanceIdFromHandle(optixGetTransformListHandle(0));
 #else
   return optixGetInstanceId();
+#endif
+}
+
+/* The hit's placement in a nested object (USD Nodes ADR 0082 › E5), -1 for others: each level's element (the id of
+ * its instance in the transform list after the TLAS's, motion transforms skipped) weighed by the level's stride —
+ * the flattened index Embree's instPrimID and Cycles' own BVH give. */
+ccl_device_forceinline int get_instance_id(const int object)
+{
+#ifdef __INSTANCE_NESTING__
+  const KernelObjectInstance nested = kernel_data_fetch(object_instance, object);
+  if (nested.num_levels <= 0) {
+    return -1;
+  }
+  int instance = 0;
+  int level = 0;
+  const unsigned int size = optixGetTransformListSize();
+  for (unsigned int i = 1; i < size && level < nested.num_levels; i++) {
+    const OptixTraversableHandle handle = optixGetTransformListHandle(i);
+    if (optixGetTransformTypeFromHandle(handle) != OPTIX_TRANSFORM_TYPE_INSTANCE) {
+      continue;
+    }
+    instance += int(optixGetInstanceIdFromHandle(handle)) *
+                int(kernel_data_fetch(instance_levels, nested.levels_offset + level).stride);
+    level++;
+  }
+  return instance;
+#else
+  (void)object;
+  return -1;
 #endif
 }
 
@@ -61,7 +93,7 @@ ccl_device_forceinline Intersection get_intersection()
   isect.t = optixGetRayTmax();
   isect.prim = optixGetPrimitiveIndex();
   isect.object = get_object_id();
-  isect.instance = -1; /* no nested instancing (USD Nodes ADR 0082) */
+  isect.instance = get_instance_id(isect.object);
 
   if (optixIsTriangleHit()) {
     /* Triangle. */
@@ -123,6 +155,11 @@ extern "C" __global__ void __anyhit__kernel_optix_local_hit()
     /* Only intersect with matching object. */
     return optixIgnoreIntersection();
   }
+  /* And a nested object's queried placement (the world-space ray meets its other placements too). */
+  const int local_instance = int(optixGetPayload_8());
+  if (local_instance >= 0 && get_instance_id(object) != local_instance) {
+    return optixIgnoreIntersection();
+  }
 
   const int prim = optixGetPrimitiveIndex();
   ccl_private Ray *const ray = get_payload_ptr_6<Ray>();
@@ -151,6 +188,7 @@ extern "C" __global__ void __anyhit__kernel_optix_local_hit()
   isect->t = isect_t;
   isect->prim = prim;
   isect->object = get_object_id();
+  isect->instance = local_instance;
   isect->type = kernel_data_fetch(objects, isect->object).primitive_type;
 
   const float2 barycentrics = optixGetTriangleBarycentrics();
@@ -226,7 +264,7 @@ extern "C" __global__ void __anyhit__kernel_optix_volume_test()
   ccl_private Ray *const ray = get_payload_ptr_6<Ray>();
   const uint ray_visibility = optixGetPayload_4();
 
-  if (bvh_volume_anyhit_triangle_filter(kg, object, prim, ray->self, ray_visibility)) {
+  if (bvh_volume_anyhit_triangle_filter(kg, object, prim, ray->self, ray_visibility, get_instance_id(object))) {
     return optixIgnoreIntersection();
   }
 }
@@ -261,7 +299,7 @@ extern "C" __global__ void __anyhit__kernel_optix_visibility_test()
     }
 #endif
 
-    if (intersection_skip_self_shadow(ray->self, object, prim)) {
+    if (intersection_skip_self_shadow(ray->self, object, prim, get_instance_id(object))) {
       return optixIgnoreIntersection();
     }
     else {
@@ -270,7 +308,7 @@ extern "C" __global__ void __anyhit__kernel_optix_visibility_test()
     }
   }
   else {
-    if (intersection_skip_self(ray->self, object, prim)) {
+    if (intersection_skip_self(ray->self, object, prim, get_instance_id(object))) {
       return optixIgnoreIntersection();
     }
   }
@@ -283,6 +321,7 @@ extern "C" __global__ void __closesthit__kernel_optix_hit()
 
   optixSetPayload_0(__float_as_uint(optixGetRayTmax())); /* Intersection distance */
   optixSetPayload_4(object);
+  optixSetPayload_8(uint(get_instance_id(object)));
 
   if (optixIsTriangleHit()) {
     const float2 barycentrics = optixGetTriangleBarycentrics();
@@ -407,6 +446,7 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
   uint p5 = PRIMITIVE_NONE;
   uint p6 = pointer_pack_to_uint_0(ray);
   uint p7 = pointer_pack_to_uint_1(ray);
+  uint p8 = uint(-1);
 
   uint ray_mask = visibility & 0xFF;
   uint ray_flags = OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
@@ -435,13 +475,15 @@ ccl_device_intersect bool scene_intersect(KernelGlobals kg,
              p4,
              p5,
              p6,
-             p7);
+             p7,
+             p8);
 
   isect->t = __uint_as_float(p0);
   isect->u = __uint_as_float(p1);
   isect->v = __uint_as_float(p2);
   isect->prim = p3;
   isect->object = p4;
+  isect->instance = int(p8);
   isect->type = p5;
 
   return p5 != PRIMITIVE_NONE;
@@ -462,6 +504,7 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
   uint p5 = PRIMITIVE_NONE;
   uint p6 = pointer_pack_to_uint_0(ray);
   uint p7 = pointer_pack_to_uint_1(ray);
+  uint p8 = uint(-1);
 
   uint ray_mask = visibility & 0xFF;
   uint ray_flags = OPTIX_RAY_FLAG_ENFORCE_ANYHIT;
@@ -490,7 +533,8 @@ ccl_device_intersect bool scene_intersect_shadow(KernelGlobals kg,
                 p4,
                 p5,
                 p6,
-                p7);
+                p7,
+                p8);
 
   return optixHitObjectIsHit();
 }
@@ -515,6 +559,7 @@ ccl_device_intersect bool scene_intersect_local(KernelGlobals kg,
   uint p4 = local_object;
   uint p6 = pointer_pack_to_uint_0(ray);
   uint p7 = pointer_pack_to_uint_1(ray);
+  uint p8 = uint(local_instance);
 
   /* Is set to zero on miss or if ray is aborted, so can be used as return value. */
   uint p5 = max_hits;
@@ -541,7 +586,8 @@ ccl_device_intersect bool scene_intersect_local(KernelGlobals kg,
                 p4,
                 p5,
                 p6,
-                p7);
+                p7,
+                p8);
 
   return p5;
 }
@@ -564,6 +610,7 @@ ccl_device_intersect void scene_intersect_shadow_all_optix(
   uint p5 = 0;
   uint p6 = pointer_pack_to_uint_0(ray);
   uint p7 = pointer_pack_to_uint_1(ray);
+  uint p8 = uint(-1);
 
   uint ray_mask = ray_visibility & 0xFF;
   if (0 == ray_mask && (ray_visibility & ~0xFF) != 0) {
@@ -589,7 +636,8 @@ ccl_device_intersect void scene_intersect_shadow_all_optix(
                 p4,
                 p5,
                 p6,
-                p7);
+                p7,
+                p8);
 }
 #endif
 
@@ -610,6 +658,7 @@ ccl_device_intersect bool scene_intersect_volume(KernelGlobals kg,
   uint p5 = PRIMITIVE_NONE;
   uint p6 = pointer_pack_to_uint_0(ray);
   uint p7 = pointer_pack_to_uint_1(ray);
+  uint p8 = uint(-1);
 
   uint ray_mask = visibility & 0xFF;
   if (0 == ray_mask && (visibility & ~0xFF) != 0) {
@@ -635,13 +684,15 @@ ccl_device_intersect bool scene_intersect_volume(KernelGlobals kg,
              p4,
              p5,
              p6,
-             p7);
+             p7,
+             p8);
 
   isect->t = __uint_as_float(p0);
   isect->u = __uint_as_float(p1);
   isect->v = __uint_as_float(p2);
   isect->prim = p3;
   isect->object = p4;
+  isect->instance = int(p8);
   isect->type = p5;
 
   return p5 != PRIMITIVE_NONE;

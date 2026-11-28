@@ -12,6 +12,7 @@
 #  include "bvh/optix.h"
 
 #  include "scene/hair.h"
+#  include "scene/instance.h"
 #  include "scene/mesh.h"
 #  include "scene/object.h"
 #  include "scene/pointcloud.h"
@@ -410,7 +411,8 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
   pipeline_options.usesMotionBlur = false;
   pipeline_options.traversableGraphFlags =
       OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_SINGLE_LEVEL_INSTANCING;
-  pipeline_options.numPayloadValues = 8;
+  /* The ninth: the hit's placement in a nested object (USD Nodes ADR 0082 › E5). */
+  pipeline_options.numPayloadValues = 9;
   pipeline_options.numAttributeValues = 2; /* u, v */
   pipeline_options.exceptionFlags = OPTIX_EXCEPTION_FLAG_NONE;
   pipeline_options.pipelineLaunchParamsVariableName = "kernel_params"; /* See globals.h */
@@ -432,6 +434,15 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     /* Motion blur can insert motion transforms into the traversal graph.
      * It is no longer a two-level graph then, so need to set flags to allow any configuration. */
     pipeline_options.traversableGraphFlags = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_ANY;
+  }
+  /* Nested instancing: instances of instances, an IAS per level (ADR 0082 › E5). */
+  if (kernel_features & KERNEL_FEATURE_INSTANCE_NESTING) {
+    pipeline_options.traversableGraphFlags = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_ANY;
+  }
+  max_graph_depth = pipeline_options.usesMotionBlur ? 3 : 2;
+  if (kernel_features & KERNEL_FEATURE_INSTANCE_NESTING) {
+    /* The TLAS, per level an IAS and a motion transform, the GAS. */
+    max_graph_depth = 2 + 2 * BVH_MAX_INSTANCE_LEVELS;
   }
 
   { /* Load and compile PTX modules with OptiX kernels.
@@ -899,7 +910,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
 
     /* Set stack size depending on pipeline options. */
     optix_assert(optixPipelineSetStackSize(
-        pipelines[PIP_SHADE], 0, dss, css, pipeline_options.usesMotionBlur ? 3 : 2));
+        pipelines[PIP_SHADE], 0, dss, css, max_graph_depth));
   }
 
   { /* Create intersection-only pipeline. */
@@ -958,7 +969,7 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
         link_options.maxTraceDepth * trace_css;
 
     optix_assert(optixPipelineSetStackSize(
-        pipelines[PIP_INTERSECT], 0, 0, css, pipeline_options.usesMotionBlur ? 3 : 2));
+        pipelines[PIP_INTERSECT], 0, 0, css, max_graph_depth));
   }
 
   return !have_error();
@@ -1280,7 +1291,7 @@ bool OptiXDevice::load_osl_kernels()
     }
 
     optix_assert(optixPipelineSetStackSize(
-        pipelines[PIP_SHADE], 0, dss, css, pipeline_options.usesMotionBlur ? 3 : 2));
+        pipelines[PIP_SHADE], 0, dss, css, max_graph_depth));
   }
 
   /* Copy colorsystem data from OSL to the device. */
@@ -1795,6 +1806,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     bvh_optix->as_data->free();
     bvh_optix->traversable_handle = 0;
     bvh_optix->motion_transform_data->free();
+    bvh_optix->nested_levels.clear();
 
     optixDeviceContextGetProperty(context,
                                   OPTIX_DEVICE_PROPERTY_LIMIT_MAX_INSTANCE_ID,
@@ -1817,7 +1829,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     if (pipeline_options.usesMotionBlur) {
       size_t total_motion_transform_size = 0;
       for (Object *const ob : bvh->objects) {
-        if (ob->is_traceable() && ob->use_motion()) {
+        if (ob->is_traceable() && ob->use_motion() && !ob->instance_root) {
           total_motion_transform_size = align_up(total_motion_transform_size,
                                                  OPTIX_TRANSFORM_BYTE_ALIGNMENT);
           const size_t motion_keys = max(ob->get_motion().size(), (size_t)2) - 2;
@@ -1902,6 +1914,19 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
          * programs like __anyhit__kernel_optix_shadow_all_hit) via OPTIX_RAY_FLAG_ENFORCE_ANYHIT.
          */
         instance.flags = OPTIX_INSTANCE_FLAG_DISABLE_ANYHIT;
+      }
+
+      /* A nested object (USD Nodes ADR 0082 › E5): the outermost of its levels' IASes, the identity here (its own
+       * transform and motion are the innermost level's). */
+      if (ob->instance_root) {
+        const OptixTraversableHandle nested = build_nested_levels(
+            bvh_optix, ob, handle, instance, max_num_instances, progress);
+        if (nested == 0) {
+          return;
+        }
+        instance.traversableHandle = nested;
+        instance.sbtOffset = 0;
+        continue;
       }
 
       /* Insert motion traversable if object has motion. */
@@ -2000,6 +2025,148 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     }
     tlas_handle = bvh_optix->traversable_handle;
   }
+}
+
+/* OptiX's SRT data of one decomposed transform (transform_motion_decompose's layout), as the TLAS's moving objects. */
+static void optix_srt_from_decomposed(OptixSRTData &srt, const DecomposedTransform &decomp)
+{
+  srt.sx = decomp.y.w;
+  srt.sy = decomp.z.w;
+  srt.sz = decomp.w.w;
+  srt.a = decomp.z.x;
+  srt.b = decomp.z.y;
+  srt.c = decomp.w.x;
+  srt.pvx = 0.0f;
+  srt.pvy = 0.0f;
+  srt.pvz = 0.0f;
+  srt.qx = decomp.x.x;
+  srt.qy = decomp.x.y;
+  srt.qz = decomp.x.z;
+  srt.qw = decomp.x.w;
+  srt.tx = decomp.y.x;
+  srt.ty = decomp.y.y;
+  srt.tz = decomp.y.z;
+}
+
+/* Innermost first, as Embree's (BVHEmbree::add_instance_arrays): the innermost level's elements instance the object's
+ * geometry, each element's transform times the object's own (its motion, step by step, when it moves); each outer
+ * level's elements instance the IAS below. An element's instance id is its index, which the kernel weighs with the
+ * level's stride (the placement, as Embree's instPrimID and Cycles' own BVH give it). */
+OptixTraversableHandle OptiXDevice::build_nested_levels(BVHOptiX *top,
+                                                        const Object *ob,
+                                                        OptixTraversableHandle geometry,
+                                                        const OptixInstance &object_instance,
+                                                        const unsigned int max_instance_id,
+                                                        Progress &progress)
+{
+  vector<const InstanceArray *> chain;
+  for (const InstanceArray *array = ob->instance_root; array;
+       array = array->object ? nullptr : array->group->arrays[0])
+  {
+    chain.push_back(array);
+  }
+
+  OptixTraversableHandle child = geometry;
+  for (int level = int(chain.size()) - 1; level >= 0; level--) {
+    const vector<vector<Transform>> &steps = chain[level]->steps;
+    const size_t count = chain[level]->size();
+    if (count == 0 || count > max_instance_id) {
+      progress.set_error("Failed to build OptiX acceleration structure: too many instances in one array");
+      return 0;
+    }
+    const bool innermost = level == int(chain.size()) - 1;
+    const array<Transform> &own_motion = ob->get_motion();
+    const bool own_moves = innermost && ob->use_motion() && !own_motion.empty();
+    const bool moving = pipeline_options.usesMotionBlur &&
+                        max(steps.size(), own_moves ? size_t(own_motion.size()) : size_t(1)) > 1;
+    const size_t num_steps = moving ? max(steps.size(), own_moves ? size_t(own_motion.size()) : size_t(1)) : 1;
+    /* One step: the middle one (the frame), as Embree's still levels. */
+    const auto element_transform = [&](const size_t step, const size_t e) {
+      const size_t s = moving ? min(step, steps.size() - 1) : steps.size() / 2;
+      Transform tfm = steps[s][e];
+      if (innermost) {
+        tfm = tfm * (own_moves && moving ? own_motion[min(step, size_t(own_motion.size()) - 1)] :
+                                           ob->get_tfm());
+      }
+      return tfm;
+    };
+
+    unique_ptr<BVHOptiX> level_bvh = make_unique<BVHOptiX>(
+        top->params, vector<Geometry *>(), vector<Object *>(), this);
+
+    device_vector<OptixInstance> instances(this, "optix nested instances", MEM_READ_ONLY);
+    instances.alloc(count);
+
+    /* Moving elements: an SRT motion transform each, between the element's instance and its child. */
+    const size_t motion_size = align_up(
+        sizeof(OptixSRTMotionTransform) + (max(num_steps, size_t(2)) - 2) * sizeof(OptixSRTData),
+        OPTIX_TRANSFORM_BYTE_ALIGNMENT);
+    array<uint8_t> motion_storage;
+    if (moving) {
+      level_bvh->motion_transform_data->alloc_to_device(motion_size * count);
+      motion_storage.resize(motion_size * count);
+      memset(motion_storage.data(), 0, motion_storage.size());
+    }
+
+    vector<Transform> element_steps(num_steps);
+    vector<DecomposedTransform> decomp(num_steps);
+    for (size_t e = 0; e < count; e++) {
+      OptixInstance &instance = instances[e];
+      memset(&instance, 0, sizeof(instance));
+      instance.instanceId = e;
+      instance.visibilityMask = object_instance.visibilityMask;
+      instance.flags = object_instance.flags;
+      /* The SBT offset of the geometry's hit groups: on the instance that references it. */
+      instance.sbtOffset = innermost ? object_instance.sbtOffset : 0;
+
+      if (moving) {
+        OptixSRTMotionTransform *motion = reinterpret_cast<OptixSRTMotionTransform *>(
+            motion_storage.data() + e * motion_size);
+        motion->child = child;
+        motion->motionOptions.numKeys = num_steps;
+        motion->motionOptions.flags = OPTIX_MOTION_FLAG_NONE;
+        motion->motionOptions.timeBegin = 0.0f;
+        motion->motionOptions.timeEnd = 1.0f;
+        for (size_t step = 0; step < num_steps; step++) {
+          element_steps[step] = element_transform(step, e);
+        }
+        transform_motion_decompose(decomp.data(), element_steps.data(), num_steps);
+        for (size_t step = 0; step < num_steps; step++) {
+          optix_srt_from_decomposed(motion->srtData[step], decomp[step]);
+        }
+        instance.transform[0] = 1.0f;
+        instance.transform[5] = 1.0f;
+        instance.transform[10] = 1.0f;
+        optixConvertPointerToTraversableHandle(context,
+                                               level_bvh->motion_transform_data->device_pointer +
+                                                   e * motion_size,
+                                               OPTIX_TRAVERSABLE_TYPE_SRT_MOTION_TRANSFORM,
+                                               &instance.traversableHandle);
+      }
+      else {
+        const Transform tfm = element_transform(0, e);
+        memcpy(instance.transform, &tfm, sizeof(instance.transform));
+        instance.traversableHandle = child;
+      }
+    }
+    if (moving) {
+      const CUDAContextScope scope(this);
+      cuMemcpyHtoD(level_bvh->motion_transform_data->device_pointer, motion_storage.data(), motion_storage.size());
+    }
+    instances.copy_to_device();
+
+    OptixBuildInput build_input = {};
+    build_input.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
+    build_input.instanceArray.instances = instances.device_pointer;
+    build_input.instanceArray.numInstances = count;
+    if (!build_optix_bvh(level_bvh.get(), OPTIX_BUILD_OPERATION_BUILD, build_input, 0)) {
+      progress.set_error("Failed to build OptiX acceleration structure");
+      return 0;
+    }
+    child = level_bvh->traversable_handle;
+    top->nested_levels.push_back(std::move(level_bvh));
+  }
+  return child;
 }
 
 void OptiXDevice::release_bvh(BVH *bvh)

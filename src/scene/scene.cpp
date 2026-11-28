@@ -634,6 +634,7 @@ void Scene::update_kernel_features()
   kernel_features |= film->get_kernel_features(this);
   kernel_features |= integrator->get_kernel_features();
   kernel_features |= camera->get_kernel_features();
+  kernel_features |= InstanceExpansion::kernel_features(this, use_motion);
 
   dscene.data.kernel_features = kernel_features;
 

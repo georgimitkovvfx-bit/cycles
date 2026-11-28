@@ -88,6 +88,9 @@ CCL_NAMESPACE_BEGIN
 /* Nested dielectrics (shaders with a volume stack priority). */
 #define KERNEL_FEATURE_DIELECTRIC_PRIORITY (1ULL << 33ULL)
 
+/* Nested instancing may be traced (USD Nodes ADR 0082 › E5: OptiX's pipeline then traverses instances of instances). */
+#define KERNEL_FEATURE_INSTANCE_NESTING (1ULL << 34ULL)
+
 /* Shader node feature mask, to specialize shader evaluation for kernels. */
 
 #define KERNEL_FEATURE_NODE_MASK_SURFACE_LIGHT \

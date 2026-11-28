@@ -16,6 +16,7 @@
 CCL_NAMESPACE_BEGIN
 
 class BVHOptiX;
+class Object;
 struct KernelParamsOptiX;
 
 /* List of OptiX program groups. */
@@ -104,6 +105,8 @@ class OptiXDevice : public CUDADevice {
   OptixPipeline pipelines[NUM_PIPELINES] = {};
   OptixProgramGroup groups[NUM_PROGRAM_GROUPS] = {};
   OptixPipelineCompileOptions pipeline_options = {};
+  /* The traversable graph's depth the pipelines are made for (two levels, more with motion or nesting). */
+  unsigned int max_graph_depth = 2;
 
 #  ifdef WITH_OSL
   OSLGlobals osl_globals;
@@ -148,6 +151,16 @@ class OptiXDevice : public CUDADevice {
                        uint16_t num_motion_steps);
 
   void build_bvh(BVH *bvh, Progress &progress, bool refit) override;
+
+  /* A nested object's instance arrays as an IAS per level into `top`'s nested_levels (USD Nodes ADR 0082 › E5): the
+   * handle of the outermost, which the TLAS instances as the object; 0 on failure. `object_instance` holds the
+   * object's visibility mask, flags and SBT offset, which its levels repeat. */
+  OptixTraversableHandle build_nested_levels(BVHOptiX *top,
+                                             const Object *ob,
+                                             OptixTraversableHandle geometry,
+                                             const OptixInstance &object_instance,
+                                             unsigned int max_instance_id,
+                                             Progress &progress);
 
   void release_bvh(BVH *bvh) override;
   void free_bvh_memory_delayed();

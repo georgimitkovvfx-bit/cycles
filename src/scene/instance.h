@@ -117,6 +117,10 @@ class InstanceExpansion : public Procedural {
    * nested objects (Object::instance_root), every object's entry. Called by the object manager. */
   static void device_update(DeviceScene *dscene, Scene *scene);
 
+  /* Kernel features of the scene's instance arrays, before they are expanded (kernels load before procedurals
+   * generate): INSTANCE_NESTING when the device may trace some nested, OBJECT_MOTION when an array moves. */
+  static uint64_t kernel_features(const Scene *scene, bool use_motion);
+
  private:
   struct Level {
     const InstanceArray *array;
