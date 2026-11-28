@@ -299,6 +299,20 @@ bool InstanceExpansion::device_nests(const Scene *scene)
   if (type == DEVICE_OPTIX) {
     return layout == BVH_LAYOUT_OPTIX || layout == BVH_LAYOUT_MULTI_OPTIX;
   }
+  /* The CPU with GPUs ("use CPU too"): each part nests in its own way — CPU and CUDA share Cycles' own BVH, which both
+   * traverse nested; CPU and OptiX each build their own (Embree's instance arrays, OptiX's IAS per level). */
+  if (type == DEVICE_MULTI) {
+    for (const DeviceInfo &part : scene->device->info.multi_devices) {
+      if (part.type != DEVICE_CPU && part.type != DEVICE_CUDA && part.type != DEVICE_OPTIX) {
+        return false;
+      }
+    }
+#if defined(WITH_EMBREE) && RTC_MAX_INSTANCE_LEVEL_COUNT > 1
+    return layout == BVH_LAYOUT_BVH2 || layout == BVH_LAYOUT_MULTI_OPTIX_EMBREE;
+#else
+    return layout == BVH_LAYOUT_BVH2;
+#endif
+  }
   if (type != DEVICE_CPU) {
     return false;
   }

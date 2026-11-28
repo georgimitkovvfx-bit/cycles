@@ -597,7 +597,7 @@ void usage()
 {
   printf(
       "usage: cycles_usd_render <file.usd> <image (#### for the frame)> [--frames 1-24] [--camera /path]\n"
-      "         [--resolution 1280x720] [--samples N] [--device CPU|CUDA|OPTIX] [--threads N] [--bvh auto|static|dynamic]\n"
+      "         [--resolution 1280x720] [--samples N] [--device CPU|CUDA|OPTIX|CUDA+CPU|OPTIX+CPU] [--threads N] [--bvh auto|static|dynamic]\n"
       "         [--texture-cache off|on|auto] [--texture-cache-path DIR] [--texture-limit PIXELS]\n"
       "         [--skip-existing] [--prepare-textures] [--stats] [--cycles-defaults]\n"
       "         [--display sRGB] [--view AgX] [--look None] [--exposure 0] [--gamma 1] [--dither 1] [--quality 90]\n"
@@ -759,11 +759,21 @@ void print_shaders()
   printf("\n}\n");
 }
 
+/* CPU, CUDA or OPTIX, or a GPU type with the CPU too ("CUDA+CPU", "OPTIX+CPU"; Blender's and Houdini's "use CPU too"). */
 DeviceInfo choose_device(const string &name)
 {
-  const DeviceTypeMask mask = name == "CUDA"  ? DEVICE_MASK_CUDA :
-                              name == "OPTIX" ? DEVICE_MASK_OPTIX :
-                                                DEVICE_MASK_CPU;
+  uint mask = 0;
+  vector<string> parts;
+  string_split(parts, name, "+");
+  for (const string &part : parts) {
+    mask |= part == "CUDA"  ? DEVICE_MASK_CUDA :
+            part == "OPTIX" ? DEVICE_MASK_OPTIX :
+            part == "CPU"   ? DEVICE_MASK_CPU :
+                              0;
+  }
+  if (mask == 0 || (mask & DEVICE_MASK_CUDA && mask & DEVICE_MASK_OPTIX)) {
+    fail("unknown device " + name + " (CPU, CUDA, OPTIX, CUDA+CPU or OPTIX+CPU)");
+  }
   const vector<DeviceInfo> devices = Device::available_devices(mask);
   if (devices.empty()) {
     fail("no " + name + " device");
