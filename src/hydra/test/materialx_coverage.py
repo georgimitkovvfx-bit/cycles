@@ -54,8 +54,7 @@ FEEDERS = {"BSDF": "ND_oren_nayar_diffuse_bsdf", "EDF": "ND_uniform_edf", "VDF":
            "surfaceshader": "ND_surface_unlit", "volumeshader": "ND_volume"}
 MAPPED = ("standard_surface", "open_pbr_surface", "UsdPreviewSurface", "gltf_pbr")
 # Warnings of a result that is close, not zero.
-APPROXIMATIONS = ("hex tiled image is rendered as a plain image", "hex tiled normal map is rendered as a plain normal map",
-                  "measured_edf is rendered as uniform emission")
+APPROXIMATIONS = ("hex tiled normal map is rendered as a plain normal map", "measured_edf is rendered as uniform emission")
 OSL = REPO / "lib" / "linux_x64" / "osl"
 OSLC = OSL / "bin" / "oslc"
 OSL_INCLUDE = OSL / "share" / "OSL" / "shaders"
@@ -71,8 +70,8 @@ MaterialX's `resources/Materials/Examples` from its source):
         src/hydra/test/materialx_coverage.py --values --karma --examples <MaterialX>/resources/Materials/Examples \\
         --output src/hydra/MATERIALX.md
 
-Known: the noise nodes (`noise2d`, `noise3d`, `fractal*`, `cellnoise3d`, `worleynoise*`, `random*`) are Cycles' noise,
-not MaterialX's (upstream's MaterialX-exact noise, Blender PR #158054, is awaited); `heighttonormal` alone is Cycles'
+Known: the noise nodes are MaterialX's own through our Cycles' `mx_noise_texture` (upstream's Blender PR #158054,
+taken before it merges: ADR 0083); `heighttonormal` alone is Cycles'
 Bump node's world space normal (it completes the `normalmap` it feeds); `chiang_hair_roughness` outputs
 Cycles' hair roughnesses (its consumer, `chiang_hair_bsdf`, takes those); a node defined in the material's own `.mtlx`
 file (MaterialX's simple hair) needs its folder in `PXR_MTLX_PLUGIN_SEARCH_PATHS`, as in Storm. `conical_edf` follows

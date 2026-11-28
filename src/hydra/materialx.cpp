@@ -284,6 +284,13 @@ class Translator {
     }
   }
 
+  static void SetInt(ShaderNode *node, const char *socketName, const int value)
+  {
+    if (const SocketType *socket = node->type->find_input(ustring(socketName))) {
+      node->set(*socket, value);
+    }
+  }
+
   static void SetBool(ShaderNode *node, const char *socketName, const bool value)
   {
     if (const SocketType *socket = node->type->find_input(ustring(socketName))) {
@@ -1761,10 +1768,7 @@ class Translator {
 
     /* Textures. */
     if (category == "image" || category == "hextiledimage") {
-      if (category == "hextiledimage") {
-        Warn("hex tiled image is rendered as a plain image");
-      }
-      return Image(input, kind, outType);
+      return Image(input, kind, outType, category == "hextiledimage");
     }
     if (category == "hextilednormalmap") {
       /* A plain tangent space normal map of the image: hex tiling (random rotations, scales and offsets per
@@ -1820,53 +1824,60 @@ class Translator {
       v.bumpScale = std::make_shared<Val>(scale);
       return v;
     }
-    if (category == "noise2d" || category == "noise3d" || category == "fractal3d" ||
-        category == "fractal2d")
-    {
-      const bool is2d = category == "noise2d" || category == "fractal2d";
-      ShaderNode *noise = Create("noise_texture");
-      SetEnum(noise, "dimensions", is2d ? "2D" : "3D");
-      SetEnum(noise, "type", "fBM");
-      SetBool(noise, "use_normalize", false); /* Signed noise, like MaterialX. */
-      Link(input(is2d ? "texcoord" : "position"), In(noise, "Vector"));
-      Link(Const(1.0f), In(noise, "Scale"));
-      if (category.rfind("fractal", 0) == 0) {
-        Link(Math("subtract", input("octaves"), Const(1.0f)), In(noise, "Detail"));
-        Link(input("lacunarity"), In(noise, "Lacunarity"));
-        Link(input("diminish"), In(noise, "Roughness"));
+    /* MaterialX's noise: our Cycles' mx_noise_texture (upstream's pull request #158054, ADR 0083), MaterialX's own
+     * hash, gradients and normalization; amplitude and pivot applied as MaterialX's code does. The fourth channel of
+     * vector4 / color4 noise is the same noise at MaterialX's offset position (its GLSL). */
+    const bool perlin = category == "noise2d" || category == "noise3d";
+    const bool fractal = category == "fractal2d" || category == "fractal3d";
+    const bool cell = category == "cellnoise2d" || category == "cellnoise3d";
+    const bool worley = category == "worleynoise2d" || category == "worleynoise3d";
+    if (perlin || fractal || cell || worley) {
+      const bool is2d = category.find("2d") != std::string::npos;
+      const Val position = input(is2d ? "texcoord" : "position");
+      const auto noiseNode = [&](const Val &p) {
+        ShaderNode *noise = Create("mx_noise_texture");
+        SetInt(noise, "dimensions", is2d ? 2 : 3);
+        SetInt(noise, "noise_type", perlin ? 0 : fractal ? 1 : cell ? 2 : 3);
+        Link(p, In(noise, "Vector"));
+        Link(Const(1.0f), In(noise, "Amplitude"));
+        Link(Const(0.0f), In(noise, "Pivot"));
+        if (fractal) {
+          Link(input("octaves"), In(noise, "Octaves"));
+          Link(input("lacunarity"), In(noise, "Lacunarity"));
+          Link(input("diminish"), In(noise, "Diminish"));
+        }
+        if (worley) {
+          Link(input("jitter"), In(noise, "Jitter"));
+          Link(input("style"), In(noise, "Style"));
+        }
+        return noise;
+      };
+      ShaderNode *noise = noiseNode(position);
+      Val v;
+      const Val offset = fractal ? (is2d ? Const(19.0f, 193.0f, 0.0f) : Const(19.0f, 193.0f, 17.0f)) :
+                                   (is2d ? Const(19.0f, 73.0f, 0.0f) : Const(19.0f, 73.0f, 29.0f));
+      if (kind == Kind::Float) {
+        v = Of(Out(noise, "Value"), Kind::Float);
+      }
+      else if (fractal && outType == "vector2") {
+        /* MaterialX's vector2 fractal is two scalar fractals, the second at the offset position. */
+        v = Combine(Of(Out(noise, "Value"), Kind::Float),
+                    Of(Out(noiseNode(VMath("add", position, offset)), "Value"), Kind::Float),
+                    Const(0.0f));
       }
       else {
-        Link(Const(0.0f), In(noise, "Detail"));
+        v = Of(Out(noise, "Color"), Kind::Vec3);
+        if (kind == Kind::Vec4) {
+          v = WithAlpha(v, Of(Out(noiseNode(VMath("add", position, offset)), "Value"), Kind::Float));
+        }
       }
-      const Val noiseValue = kind == Kind::Float ? Of(Out(noise, "Fac"), Kind::Float) :
-                                                   Of(Out(noise, "Color"), Kind::Vec3);
-      Val v = Mul(kind == Kind::Float ? Kind::Float : Kind::Vec3, noiseValue, input("amplitude"));
-      if (NodeDef(node)->getActiveInput("pivot")) {
-        v = Op(v.kind, "add", "add", v, input("pivot"));
+      if (perlin || fractal) {
+        v = Mul(v.kind, v, input("amplitude"));
+      }
+      if (perlin) {
+        v = Op(v.kind, "add", "add", v, Cast(input("pivot"), v.kind));
       }
       return v;
-    }
-    if (category == "cellnoise2d" || category == "cellnoise3d") {
-      const bool is2d = category == "cellnoise2d";
-      ShaderNode *noise = Create("white_noise_texture");
-      SetEnum(noise, "dimensions", is2d ? "2D" : "3D");
-      Link(VMath("floor", input(is2d ? "texcoord" : "position")), In(noise, "Vector"));
-      return kind == Kind::Float ? Of(Out(noise, "Value"), Kind::Float) :
-                                   Of(Out(noise, "Color"), Kind::Vec3);
-    }
-    if (category == "worleynoise2d" || category == "worleynoise3d") {
-      const bool is2d = category == "worleynoise2d";
-      ShaderNode *voronoi = Create("voronoi_texture");
-      SetEnum(voronoi, "dimensions", is2d ? "2D" : "3D");
-      SetEnum(voronoi, "feature", "f1");
-      Link(input(is2d ? "texcoord" : "position"), In(voronoi, "Vector"));
-      Link(Const(1.0f), In(voronoi, "Scale"));
-      Link(input("jitter"), In(voronoi, "Randomness"));
-      const bool solid = int(input("style").c.x) == 1;
-      if (solid) {
-        return Of(Out(voronoi, "Color"), Kind::Vec3);
-      }
-      return Of(Out(voronoi, "Distance"), Kind::Float);
     }
     if (category == "ramplr" || category == "ramptb" || category == "splitlr" ||
         category == "splittb")
@@ -2163,10 +2174,29 @@ class Translator {
   }
 
   template<typename InputFn>
-  Val Image(const InputFn &input, const Kind kind, const std::string &outType)
+  Val Image(const InputFn &input, const Kind kind, const std::string &outType, const bool hexTiled = false)
   {
     const Val file = input("file");
-    ShaderNode *image = Create("image_texture");
+    /* Hex tiling: our Cycles' mx_hextiled_image_texture (upstream's pull request #158054, ADR 0083). */
+    ShaderNode *image = Create(hexTiled ? "mx_hextiled_image_texture" : "image_texture");
+    if (hexTiled) {
+      for (const auto &[from, to] : {std::pair{"tiling", "Tiling"},
+                                     std::pair{"rotation", "Rotation"},
+                                     std::pair{"rotationrange", "Rotation Range"},
+                                     std::pair{"scale", "Scale"},
+                                     std::pair{"scalerange", "Scale Range"},
+                                     std::pair{"offset", "Offset"},
+                                     std::pair{"offsetrange", "Offset Range"},
+                                     std::pair{"falloff", "Falloff"},
+                                     std::pair{"falloffcontrast", "Falloff Contrast"},
+                                     std::pair{"lumacoeffs", "Luma Coeffs"}})
+      {
+        const Val v = input(from);
+        if (v.kind != Kind::None) {
+          Link(v, In(image, to));
+        }
+      }
+    }
     SetString(image, "filename", file.str);
     /* MaterialX only color manages color images. Without a color space, detect it from the file
      * like Karma does (8 bit images are sRGB). */
@@ -2189,9 +2219,12 @@ class Translator {
             filter == "closest" ? "closest" :
             filter == "cubic"   ? "cubic" :
                                   "linear");
-    /* Hex tiled images scale their texture coordinates. */
+    /* Hex tiled normal maps (a plain image) scale their texture coordinates by their tiling; the hex tiled image
+     * node does it itself. */
     const Val tiling = input("tiling");
-    Link(tiling.kind == Kind::None ? input("texcoord") : Op(Kind::Vec3, "multiply", "multiply", input("texcoord"), tiling),
+    Link(hexTiled || tiling.kind == Kind::None ?
+             input("texcoord") :
+             Op(Kind::Vec3, "multiply", "multiply", input("texcoord"), tiling),
          In(image, "Vector"));
     const Val color = Of(Out(image, "Color"), Kind::Vec3);
     switch (kind) {

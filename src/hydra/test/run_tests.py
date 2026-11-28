@@ -661,6 +661,25 @@ def test_materialx_surface_over_interior(render):
     assert abs(through - 0.5) < 0.03, through
 
 
+def test_materialx_noise_is_materialx_noise(render):
+    """MaterialX's noise nodes are MaterialX's own functions (our Cycles' mx_noise_texture, upstream's pull request
+    #158054: ADR 0083), not Cycles' Noise, Voronoi and White Noise, which are other patterns: at fixed positions the
+    values of MaterialX's own OSL (MaterialXGenOsl, rendered by Cycles' OSL)."""
+    at = "vector3f inputs:position = (0.3, 0.7, 1.1)"
+    cases = {
+        "cell": (mtlx_node("n", "ND_cellnoise3d_float", "vector3f inputs:position = (0.5, 1.5, 2.5)"), 0.4342),
+        "perlin": (mtlx_node("n", "ND_noise3d_float", f"{at}\n            float inputs:pivot = 0.5"), 0.3565),
+        "fractal": (mtlx_node("n", "ND_fractal3d_float", at), -0.1018),
+        "worley": (mtlx_node("n", "ND_worleynoise3d_float", at), 0.7385),
+    }
+    values = {}
+    for name, (shaders, expected) in cases.items():
+        pixels = render(f"mtlx_noise_{name}", plane(unlit(shaders, "/world/mat/n.outputs:out")))
+        values[name] = (float(pixels[16:32, 16:32, 0].mean()), expected)
+    wrong = {name: v for name, v in values.items() if abs(v[0] - v[1]) > 0.005}
+    assert not wrong, f"(got, expected): {wrong}"
+
+
 def test_materialx_anisotropy_follows_uv(render):
     """An anisotropic Standard Surface metal stretches its highlight along the UV map's tangent, as MaterialX (and
     Karma) do: swapping U and V turns the highlight, so a sun off to the side of the mirror direction lights the plane
@@ -1267,7 +1286,8 @@ def test_nested_volumes(render):
 
 TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
-         test_materialx_surface_over_interior, test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
+         test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
+         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_nested_volumes]
 
