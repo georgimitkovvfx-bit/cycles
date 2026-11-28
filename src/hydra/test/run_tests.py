@@ -546,7 +546,8 @@ def test_materialx_sheen_is_conty_kulla(render):
     """MaterialX's default sheen is Conty-Kulla's (Karma's, Storm's); Cycles' sheen is Zeltner's, which fades out at low
     roughness. The translator gives Cycles' sheen the roughness of the same average albedo and scales its colour by
     the ratio of the two directional albedos: a white sheen of roughness 0.3 facing the camera under a white dome
-    reflects Conty-Kulla's 0.052 head-on (Zeltner's: 0.002, Karma's render 7 times brighter than ours)."""
+    reflects Conty-Kulla's 0.052 head-on (Zeltner's: 0.002, Karma's render 7 times brighter than ours); glTF's sheen
+    of perceptual roughness sqrt(0.3) the same."""
     material = """        token outputs:mtlx:surface.connect = </world/mat/s.outputs:out>
         def Shader "sheen"
         {
@@ -563,6 +564,21 @@ def test_materialx_sheen_is_conty_kulla(render):
         }"""
     value = middle(render("mtlx_sheen", plane(material), samples=128))
     assert abs(value - 0.052) < 0.01, value
+    # glTF's sheen roughness is perceptual, squared for the sheen (MaterialX's graph): sqrt(0.3) reflects the same
+    # (unsquared: 0.099, 11 % brighter than Karma on a sphere).
+    gltf = """        token outputs:mtlx:surface.connect = </world/mat/gltf.outputs:out>
+        def Shader "gltf"
+        {
+            uniform token info:id = "ND_gltf_pbr_surfaceshader"
+            color3f inputs:base_color = (0, 0, 0)
+            float inputs:metallic = 0
+            float inputs:specular = 0
+            color3f inputs:sheen_color = (1, 1, 1)
+            float inputs:sheen_roughness = 0.5477
+            token outputs:out
+        }"""
+    gltf_value = middle(render("mtlx_gltf_sheen", plane(gltf), samples=128))
+    assert abs(gltf_value - 0.052) < 0.01, gltf_value
 
 
 def test_materialx_anisotropy_follows_uv(render):

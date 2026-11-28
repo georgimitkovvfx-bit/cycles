@@ -2732,7 +2732,9 @@ class Translator {
     p.specularTint = input("specular_color");
     p.sheenWeight = Const(1.0f);
     p.sheenTint = input("sheen_color");
-    p.sheenRoughness = input("sheen_roughness");
+    /* glTF's sheen roughness is perceptual: MaterialX's graph squares it for the sheen BSDF (KHR_materials_sheen). */
+    const Val sheenRoughness = input("sheen_roughness");
+    p.sheenRoughness = Math("multiply", sheenRoughness, sheenRoughness);
     p.sheenContyKulla = true;
     p.coatWeight = input("clearcoat");
     p.coatRoughness = input("clearcoat_roughness");
