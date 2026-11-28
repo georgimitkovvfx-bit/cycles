@@ -179,6 +179,10 @@ VARIANT_MENUS = {
     "glossy_bsdf": "Shader",
     "scene_time": "Input",
     "set_normal": "Utilities/Vector",
+    # MaterialX's noise and hex tiling (upstream's pull request #158054, ADR 0083): not in stock Blender's Add menu;
+    # the pull request puts them under Texture.
+    "mx_noise_texture": "Texture",
+    "mx_hextiled_image_texture": "Texture",
     # Delegate node (expanded by the translator), not in Blender.
     "parallax_occlusion": "Vector",
     "dome_texture": "Input",

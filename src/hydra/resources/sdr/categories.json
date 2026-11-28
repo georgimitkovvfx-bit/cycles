@@ -118,6 +118,8 @@
  "mix_float": "Cycles/Utilities/Math",
  "mix_vector": "Cycles/Utilities/Vector",
  "mix_vector_non_uniform": "Cycles/Utilities/Vector",
+ "mx_hextiled_image_texture": "Cycles/Texture",
+ "mx_noise_texture": "Cycles/Texture",
  "noise_texture": "Cycles/Texture",
  "normal": "Cycles/Utilities/Vector",
  "normal_map": "Cycles/Displacement",
