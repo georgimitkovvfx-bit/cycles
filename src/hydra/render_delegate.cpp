@@ -678,7 +678,9 @@ void HdCyclesDelegate::SetDrivers(const HdDriverVector &drivers)
 
 bool HdCyclesDelegate::IsDisplaySupported() const
 {
-#if defined(_WIN32) && defined(WITH_HYDRA_DISPLAY_DRIVER)
+  /* Houdini shows a delegate's render buffers (as Karma's); the OpenGL texture of the display driver never reached
+   * its viewport on Windows (Houdini 22, OpenGL and Vulkan viewports alike: samples counted, nothing drawn). */
+#if defined(_WIN32) && defined(WITH_HYDRA_DISPLAY_DRIVER) && !defined(WITH_HOUDINI_IMAGES)
   return _hgi && _hgi->GetAPIName() == HgiTokens->OpenGL;
 #else
   return false;
