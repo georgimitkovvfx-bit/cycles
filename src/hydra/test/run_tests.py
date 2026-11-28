@@ -581,6 +581,86 @@ def test_materialx_sheen_is_conty_kulla(render):
     assert abs(gltf_value - 0.052) < 0.01, gltf_value
 
 
+def test_materialx_surface_over_interior(render):
+    """MaterialX's layer of a BSDF over a VDF is a surface over its interior (a glass over honey, Lama's dielectric):
+    the interior is the material's volume in Cycles (it was added to the surface, where Cycles ignores it). A unit
+    cube of a transmitting dielectric of IOR 1 (no refraction, no reflection) over an absorption of 1 lets e^-1 =
+    0.368 of a white dome through (it was 1). OpenPBR's transmission depth is such an interior: a colour of 0.5 at a
+    depth of 1 lets 0.5 through (its surface tint white; the colour as a tint at both faces gave about 0.25)."""
+    def box(material: str) -> str:
+        return (HEADER % 1) + f"""def Xform "world"
+{{
+    def Cube "box" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {{
+        double size = 1
+        rel material:binding = </world/mat>
+    }}
+    def Material "mat"
+    {{
+{material}
+    }}
+    def DomeLight "sky"
+    {{
+        float inputs:intensity = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 50
+        float horizontalAperture = 4
+        float verticalAperture = 4
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+"""
+
+    layered = """        token outputs:mtlx:surface.connect = </world/mat/s.outputs:out>
+        def Shader "glass"
+        {
+            uniform token info:id = "ND_dielectric_bsdf"
+            float inputs:ior = 1
+            float2 inputs:roughness = (0, 0)
+            string inputs:scatter_mode = "T"
+            token outputs:out
+        }
+        def Shader "honey"
+        {
+            uniform token info:id = "ND_absorption_vdf"
+            float3 inputs:absorption = (1, 1, 1)
+            token outputs:out
+        }
+        def Shader "l"
+        {
+            uniform token info:id = "ND_layer_vdf"
+            token inputs:top.connect = </world/mat/glass.outputs:out>
+            token inputs:base.connect = </world/mat/honey.outputs:out>
+            token outputs:out
+        }
+        def Shader "s"
+        {
+            uniform token info:id = "ND_surface"
+            token inputs:bsdf.connect = </world/mat/l.outputs:out>
+            token outputs:out
+        }"""
+    openpbr = """        token outputs:mtlx:surface.connect = </world/mat/pbr.outputs:out>
+        def Shader "pbr"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:base_weight = 0
+            float inputs:specular_weight = 0
+            float inputs:specular_ior = 1
+            float inputs:transmission_weight = 1
+            color3f inputs:transmission_color = (0.5, 0.5, 0.5)
+            float inputs:transmission_depth = 1
+            token outputs:out
+        }"""
+    value = middle(render("mtlx_interior", box(layered), samples=64))
+    through = middle(render("mtlx_openpbr_depth", box(openpbr), samples=64))
+    assert abs(value - 0.368) < 0.03, value
+    assert abs(through - 0.5) < 0.03, through
+
+
 def test_materialx_anisotropy_follows_uv(render):
     """An anisotropic Standard Surface metal stretches its highlight along the UV map's tangent, as MaterialX (and
     Karma) do: swapping U and V turns the highlight, so a sun off to the side of the mirror direction lights the plane
@@ -1187,7 +1267,7 @@ def test_nested_volumes(render):
 
 TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
-         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
+         test_materialx_surface_over_interior, test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_nested_volumes]
 

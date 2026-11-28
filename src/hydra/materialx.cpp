@@ -104,6 +104,9 @@ struct Val {
   /* The closure without its transmission, where it differs (dielectrics that transmit): what a layer over an
    * opaque base shows of it, the transmitted light going into the base. */
   std::shared_ptr<Val> opaque;
+  /* The interior of a surface: the VDF a BSDF is layered over (a glass over honey), which Cycles renders as the
+   * material's volume. */
+  std::shared_ptr<Val> interior;
 
   bool isConstant() const
   {
@@ -924,6 +927,23 @@ class Translator {
   static Val WithThroughput(Val closure, const Val &throughput)
   {
     closure.throughput = std::make_shared<Val>(throughput);
+    return closure;
+  }
+
+  /* The interior a closure built from a and b carries: theirs, added when both have one. */
+  Val InteriorOf(const Val &a, const Val &b)
+  {
+    if (a.interior && b.interior) {
+      return AddClosures(*a.interior, *b.interior);
+    }
+    return a.interior ? *a.interior : b.interior ? *b.interior : Val();
+  }
+
+  static Val WithInterior(Val closure, const Val &interior)
+  {
+    if (interior.out) {
+      closure.interior = std::make_shared<Val>(interior);
+    }
     return closure;
   }
 
@@ -2391,9 +2411,10 @@ class Translator {
     if (category == "layer") {
       const Val top = input("top"), base = input("base");
       if (base.out && base.out->parent->type->name.string().find("volume") != std::string::npos) {
-        /* A BSDF over a VDF (a surface over its interior): Cycles' surface and volume closures are separate,
-         * the sum keeps both; over an opaque base the interior is not seen. */
-        Val v = WithThroughput(AddClosures(top, base), ThroughputOf(top));
+        /* A BSDF over a VDF: a surface over its interior (MaterialX's layer_vdf). Cycles renders the interior as the
+         * material's volume (the surface terminal takes it, Translate); over an opaque base it is not seen. */
+        Val v = WithThroughput(top, ThroughputOf(top));
+        v.interior = std::make_shared<Val>(base);
         v.opaque = std::make_shared<Val>(OpaqueOf(top));
         return v;
       }
@@ -2405,7 +2426,9 @@ class Translator {
         v.opaque = std::make_shared<Val>(
             WithThroughput(AddClosures(OpaqueOf(top), Weighted(*base.opaque, t)), throughput));
       }
-      return v;
+      /* The base's interior stays (a coat over a glass over honey); the top's does not: its transmission goes into
+       * the base, its interior is never reached (Lama's dielectric over a diffuse base). */
+      return WithInterior(v, InteriorOf(base, Val()));
     }
     if (category == "add") {
       const Val a = input("in1"), b = input("in2");
@@ -2415,7 +2438,7 @@ class Translator {
       if (a.opaque || b.opaque) {
         v.opaque = std::make_shared<Val>(WithThroughput(AddClosures(OpaqueOf(a), OpaqueOf(b)), throughput));
       }
-      return v;
+      return WithInterior(v, InteriorOf(a, b));
     }
     if (category == "mix") {
       const Val mix = input("mix"), bg = input("bg"), fg = input("fg");
@@ -2424,6 +2447,18 @@ class Translator {
       if (bg.opaque || fg.opaque) {
         v.opaque = std::make_shared<Val>(
             WithThroughput(Mix(Kind::Closure, mix, OpaqueOf(bg), OpaqueOf(fg)), throughput));
+      }
+      /* Interiors mixed as the surfaces are (one side's absent: its share of the volume is none). */
+      if (bg.interior || fg.interior) {
+        const Val none = [] {
+          Val v;
+          v.kind = Kind::Closure;
+          return v;
+        }();
+        v.interior = std::make_shared<Val>(Mix(Kind::Closure,
+                                               mix,
+                                               bg.interior ? *bg.interior : none,
+                                               fg.interior ? *fg.interior : none));
       }
       return v;
     }
@@ -2439,10 +2474,12 @@ class Translator {
         v.opaque = std::make_shared<Val>(
             WithThroughput(Weighted(*closure.opaque, Average(weight)), ThroughputOf(closure)));
       }
-      return v;
+      /* Scaling a surface's response leaves its interior's medium as it is. */
+      return WithInterior(v, InteriorOf(closure, Val()));
     }
     if (category == "surface") {
-      return Opacity(AddClosures(input("bsdf"), input("edf")), input("opacity"));
+      const Val bsdf = input("bsdf");
+      return WithInterior(Opacity(AddClosures(bsdf, input("edf")), input("opacity")), InteriorOf(bsdf, Val()));
     }
     if (category == "surface_unlit") {
       ShaderNode *emission = Create("emission");
@@ -2628,11 +2665,18 @@ class Translator {
   {
     Principled p;
     const Val baseColor = input("base_color");
+    /* With a transmission depth, the transmission colour is the interior's (Beer's law over that depth), the
+     * surface's tint white (OpenPBR's graph: if_transmission_tint). */
+    const Val depth = input("transmission_depth");
+    const bool medium = !IsZero(depth);
+    const Val hasDepth = Math("greater_than", depth, Const(0.0f));
+    const Val transmissionTint = medium ? Mix(Kind::Vec3, hasDepth, input("transmission_color"), Const(1.0f, 1.0f, 1.0f)) :
+                                          input("transmission_color");
     p.baseColor = BaseColor(Mul(Kind::Vec3, baseColor, input("base_weight")),
                             input("subsurface_weight"),
                             input("subsurface_color"),
                             input("transmission_weight"),
-                            input("transmission_color"));
+                            transmissionTint);
     const Val coatWeight = input("coat_weight");
     if (!IsZero(coatWeight)) {
       /* Darkening of the base under the coat by internal reflections, as in the OpenPBR node
@@ -2701,7 +2745,29 @@ class Translator {
     p.thinWall = input("geometry_thin_walled");
     p.normal = input("geometry_normal");
     p.tangent = input("geometry_tangent");
-    return CreatePrincipled(p);
+    const Val surface = CreatePrincipled(p);
+    if (!medium) {
+      return surface;
+    }
+    /* The interior medium of OpenPBR's graph (dielectric_volume): extinction -ln(transmission_color) / depth,
+     * scattering transmission_scatter / depth, absorption their difference, raised to be non-negative; none without
+     * a depth. The material's volume (Translate). */
+    const Val inverseDepth = Math("divide", hasDepth, Math("maximum", depth, Const(1e-8f)));
+    const Val color = Op(Kind::Vec3, "maximum", "maximum", input("transmission_color"), Const(1e-6f, 1e-6f, 1e-6f));
+    const Val extinction = Scale(Op(Kind::Vec3, "logarithm", nullptr, color, Const(2.718281828f)),
+                                 Math("multiply", inverseDepth, Const(-1.0f)));
+    const Val scattering = Scale(input("transmission_scatter"), inverseDepth);
+    const Val absorption = VMath("subtract", extinction, scattering);
+    const Val lowest = Math("minimum",
+                            Math("minimum", Component(absorption, 0), Component(absorption, 1)),
+                            Component(absorption, 2));
+    ShaderNode *volume = Create("volume_coefficients");
+    Link(VMath("subtract", absorption, Cast(Math("minimum", lowest, Const(0.0f)), Kind::Vec3)),
+         In(volume, "Absorption Coefficients"));
+    Link(scattering, In(volume, "Scatter Coefficients"));
+    Link(input("transmission_scatter_anisotropy"), In(volume, "Anisotropy"));
+    Link(Const(0.0f, 0.0f, 0.0f), In(volume, "Emission Coefficients"));
+    return WithInterior(surface, Of(Out(volume, "Volume"), Kind::Closure));
   }
 
   template<typename InputFn> Val UsdPreviewSurface(const InputFn &input)
@@ -2910,6 +2976,14 @@ unique_ptr<ShaderGraph> BuildMaterialXShaderGraph(const SdfPath &materialId,
     if (result.out) {
       graph->connect(result.out, graph->output()->input(graphInput));
       anyLinked = true;
+    }
+    /* A surface over its interior (a BSDF layered over a VDF): the interior is the material's volume, unless the
+     * material has one of its own. */
+    ShaderInput *volume = graph->output()->input("Volume");
+    if (terminalName == MaterialXTokens->surface && result.interior && result.interior->out && !volume->link &&
+        !networkInterface.GetTerminalConnection(MaterialXTokens->volume).first)
+    {
+      graph->connect(result.interior->out, volume);
     }
   }
 
