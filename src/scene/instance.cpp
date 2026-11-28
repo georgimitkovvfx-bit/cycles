@@ -282,7 +282,8 @@ void InstanceExpansion::generate(Scene *scene, Progress & /*progress*/)
 
 bool InstanceExpansion::device_nests(const Scene *scene)
 {
-  /* The kernel's __INSTANCE_NESTING__: the CPU with Embree (E2) or Cycles' own BVH, CUDA with Cycles' own BVH (E3).
+  /* The kernel's __INSTANCE_NESTING__: the CPU with Embree (E2) or Cycles' own BVH, CUDA with Cycles' own BVH (E3),
+   * OptiX (E5).
    * Not OSL (it reads objects by index and name). */
   if (!scene->device || scene->shader_manager->use_osl()) {
     return false;
@@ -293,6 +294,11 @@ bool InstanceExpansion::device_nests(const Scene *scene)
   if (type == DEVICE_CUDA) {
     return layout == BVH_LAYOUT_BVH2;
   }
+  /* OptiX: an IAS per level (ADR 0082 › E5). Several GPUs of one type are one device of that type, each with its
+   * own acceleration structures (BVH_LAYOUT_MULTI_OPTIX: OptiXDevice::build_bvh per GPU). */
+  if (type == DEVICE_OPTIX) {
+    return layout == BVH_LAYOUT_OPTIX || layout == BVH_LAYOUT_MULTI_OPTIX;
+  }
   if (type != DEVICE_CPU) {
     return false;
   }
@@ -301,6 +307,25 @@ bool InstanceExpansion::device_nests(const Scene *scene)
 #else
   return layout == BVH_LAYOUT_BVH2;
 #endif
+}
+
+uint64_t InstanceExpansion::kernel_features(const Scene *scene, const bool use_motion)
+{
+  const InstanceExpansion *expansion = find(const_cast<Scene *>(scene));
+  if (!expansion || expansion->arrays_.empty()) {
+    return 0;
+  }
+  uint64_t features = device_nests(scene) ? KERNEL_FEATURE_INSTANCE_NESTING : 0;
+  if (use_motion) {
+    for (const unique_ptr<InstanceArray> &array : expansion->arrays_) {
+      if (array->steps.size() > 1) {
+        /* Moving levels: OptiX's pipeline needs motion even when no object moves itself. */
+        features |= KERNEL_FEATURE_OBJECT_MOTION;
+        break;
+      }
+    }
+  }
+  return features;
 }
 
 const Object *InstanceExpansion::chain_prototype(const InstanceArray *root)
