@@ -1167,6 +1167,99 @@ def test_instance_arrays(render):
             (name, difference.mean(), (difference > 0.02).mean())
 
 
+def random_forest(arrays: bool, leaf_random: float) -> str:
+    """Two trees of a nested point instancer seen from above, each three leaves whose material's base colour is Object
+    Info › Random (Cycles nodes), under a dome; the leaves carry primvars:cycles:random (USD Nodes plan 32 › A)."""
+    stage = (HEADER % 1).replace("    metersPerUnit = 1\n",
+                                 '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    leaf = ("int[] faceVertexCounts = [4]\n            int[] faceVertexIndices = [0, 1, 2, 3]\n"
+            "            point3f[] points = [(-0.6, -0.6, 0), (0.6, -0.6, 0), (0.6, 0.6, 0), (-0.6, 0.6, 0)]")
+    return stage + f"""def Xform "world"
+{{
+    def PointInstancer "forest"
+    {{
+        rel prototypes = [</world/forest/protos/tree>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(-3, 0, 0), (3, 0, 0)]
+        float[] primvars:cycles:random = [0.25, 0.75] (interpolation = "vertex")
+        def Scope "protos"
+        {{
+            def Xform "tree"
+            {{
+                def PointInstancer "leaves"
+                {{
+                    rel prototypes = [</world/forest/protos/tree/leaves/protos/leaf>]
+                    int[] protoIndices = [0, 0, 0]
+                    point3f[] positions = [(-1.2, 1.8, 0), (1.2, 1.8, 0), (0, -1.8, 0)]
+                    float[] primvars:cycles:random = [{leaf_random}, {leaf_random}, {leaf_random}] (interpolation = "vertex")
+                    def Scope "protos"
+                    {{
+                        def Mesh "leaf" (prepend apiSchemas = ["MaterialBindingAPI"])
+                        {{
+            {leaf}
+                            rel material:binding = </world/random>
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+    def Material "random"
+    {{
+        token outputs:cycles:surface.connect = </world/random/bsdf.outputs:BSDF>
+        def Shader "bsdf"
+        {{
+            uniform token info:id = "cycles_diffuse_bsdf"
+            color3f inputs:color.connect = </world/random/info.outputs:Random>
+            token outputs:BSDF
+        }}
+        def Shader "info"
+        {{
+            uniform token info:id = "cycles_object_info"
+            float outputs:Random
+        }}
+    }}
+    def DomeLight "sky"
+    {{
+        float inputs:intensity = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 25
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 12)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+    def Scope "Render"
+    {{
+        def RenderSettings "settings"
+        {{
+            custom bool cycles:instance_arrays = {1 if arrays else 0}
+        }}
+    }}
+}}
+"""
+
+
+def test_instance_random_ids(render):
+    """primvars:cycles:random gives each instance its Object Info Random (USD Nodes plan 32 › A: a host's own per-copy
+    random, as Blender's): nested placements (the kernel reads it per level, the innermost wins) render as expanded
+    objects do, and the values reach the image — leaves of random 0 are black, of random 1 white."""
+    images = {}
+    for leaf_random in (0.0, 1.0):
+        on = render(f"random_arrays_{leaf_random}", random_forest(True, leaf_random), size=(64, 64), samples=16)
+        off = render(f"random_objects_{leaf_random}", random_forest(False, leaf_random), size=(64, 64), samples=16)
+        difference = abs(on - off).max(axis=2)
+        assert difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01, \
+            (leaf_random, difference.mean(), (difference > 0.02).mean())
+        images[leaf_random] = on
+    # the six leaves (about 3 % of the frame against the white dome) turn from black to white, nothing else changes
+    leaves = (images[1.0] - images[0.0]).min(axis=2) > 0.5
+    assert 40 < leaves.sum() < 400, f"the leaves' random reached the image ({leaves.sum()} leaf pixels changed)"
+
+
 def write_cloud(path: Path) -> None:
     """A fog ball of radius 1 (5 cm voxels) whose density varies from voxel to voxel: a heterogeneous VDB volume."""
     import numpy as np
@@ -1362,7 +1455,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_nested_volumes, test_embedded_stage_renders_as_the_delegate]
+         test_id_aovs, test_instance_arrays, test_nested_volumes, test_embedded_stage_renders_as_the_delegate,
+         test_instance_random_ids]
 
 
 def main() -> int:

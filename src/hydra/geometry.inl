@@ -711,9 +711,15 @@ void HdCyclesGeometry<Base, CyclesBase>::SetInstancePrimvars(
   if (!color) {
     color = find(Cd);
   }
+  /* primvars:cycles:random: the Object Info Random value an application gives each instance (USD Nodes plan 32 › A),
+   * else hash(prim, index) as before. */
+  const HdCyclesInstancer::Primvar *random = find(CyclesRandomToken());
 
   for (size_t i = 0; i < _instances.size(); ++i) {
     Object *instance = _instances[i];
+    instance->set_random_id((random && random->width == 1 && i < random->values.size()) ?
+                                RandomId(random->values[i]) :
+                                hash_uint2(hash_string(_geom->name.c_str()), uint(i)));
     if (!ownColor) {
       instance->set_color((color && color->width == 3) ? make_float3(color->values[i * 3],
                                                                      color->values[i * 3 + 1],
@@ -1160,9 +1166,16 @@ void HdCyclesGeometry<Base, CyclesBase>::SetArrayPrimvars(
     InstanceArray *const array = _arrays[k];
     array->colors.clear();
     array->attributes.clear();
+    array->random_ids.clear();
     for (const HdCyclesInstancer::Primvar &pv : levels[k]) {
       if (pv.width == 0) {
         continue; /* Not numeric (object settings only). */
+      }
+      if (pv.name == CyclesRandomToken() && pv.width == 1) {
+        array->random_ids.resize(array->size());
+        for (size_t i = 0; i < array->random_ids.size() && i < pv.values.size(); ++i) {
+          array->random_ids[i] = RandomId(pv.values[i]);
+        }
       }
       if (pv.name == colorName && pv.width == 3 && !ownColor) {
         array->colors.resize(array->size());
