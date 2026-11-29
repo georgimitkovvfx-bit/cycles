@@ -92,9 +92,10 @@ into `main` with `./test_all.sh --merge <branch>`:
 * `make test` here: Cycles' unit tests and the delegate's render tests (`src/hydra/test/run_tests.py`: a dome's
   radiance, texture colour spaces, MaterialX, light and shadow links, implicit shapes and units, curves). GitHub's CI
   runs them on Linux (macOS and Windows experimental) once the repository has the secret `CI_ENABLE`;
-* on our machines, hdcycles-blender's `test_all.sh` (`CYCLES_SRC_DIR=<checkout>`): every build, the render tests on
-  the CPU and CUDA, USD Nodes' Blender suite on 5.2 and 5.3, `houdini_test.sh`, `usdview_test.sh` and the 15 husk
-  scripts against Karma;
+* on our machines, hdcycles-blender's `test_all.sh` with the branch checked out in `../cycles`: the merge gate runs
+  every build and suite the branch's changed paths reach (`tests.toml`: the render tests on every device, USD Nodes'
+  suites on 5.2 and 5.3, `houdini_test.sh`, `usdview_test.sh`, the 15 husk scripts against Karma), `--plan` shows
+  what and why; `test_all.sh --full` runs everything, before a release (USD Nodes plan 31);
 * for the Houdini GUI (LOPs, Material Builder), a check by hand.
 
 ## Upgrading
@@ -105,8 +106,7 @@ Official Cycles and hdCycles-h22 both move fast. Merge each, never let them pile
 2. On a branch from `main`: `git merge upstream/main` (or a release tag), then h22's new commits
    (`git merge h22-upstream/<branch>`). Resolve conflicts keeping both sides' intent; our changes above are the
    ones to look after.
-3. Rebuild every target (`build.sh configure build install deploy` for 5.2 and 5.3, `houdini`, `usdview`) and run
-   every test above. Fix, with a test for each fix.
+3. Run `test_all.sh --full` on the branch (an upstream merge reaches everything). Fix, with a test for each fix.
 4. Move `main` with hdcycles-blender's `./test_all.sh --merge <branch>` (a fast forward of the commit that passed,
    without writing a file: `git checkout main && git merge --ff-only` rewrote every changed file twice and rebuilt
    every kernel), tag `hdcycles-<yyyy.mm.dd>`, push both. Record the merge in USD Nodes' `docs/PROGRESS.md`.
