@@ -1169,14 +1169,10 @@ def test_instance_arrays(render):
 def random_forest(arrays: bool, leaf_random: float) -> str:
     """Two trees of a nested point instancer seen from above, each three leaves whose material's base colour is Object
     Info › Random (Cycles nodes), under a dome; the leaves carry primvars:cycles:random (USD Nodes plan 32 › A)."""
-    stage = (HEADER % 1).replace("    metersPerUnit = 1
-",
-                                 '    metersPerUnit = 1
-    renderSettingsPrimPath = "/Render/settings"
-', 1)
-    leaf = "int[] faceVertexCounts = [4]
-            int[] faceVertexIndices = [0, 1, 2, 3]
-"            "            point3f[] points = [(-0.6, -0.6, 0), (0.6, -0.6, 0), (0.6, 0.6, 0), (-0.6, 0.6, 0)]"
+    stage = (HEADER % 1).replace("    metersPerUnit = 1\n",
+                                 '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    leaf = ("int[] faceVertexCounts = [4]\n            int[] faceVertexIndices = [0, 1, 2, 3]\n"
+            "            point3f[] points = [(-0.6, -0.6, 0), (0.6, -0.6, 0), (0.6, 0.6, 0), (-0.6, 0.6, 0)]")
     return stage + f"""def Xform "world"
 {{
     def PointInstancer "forest"
