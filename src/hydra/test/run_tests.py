@@ -1246,14 +1246,17 @@ def test_instance_random_ids(render):
     """primvars:cycles:random gives each instance its Object Info Random (USD Nodes plan 32 › A: a host's own per-copy
     random, as Blender's): nested placements (the kernel reads it per level, the innermost wins) render as expanded
     objects do, and the values reach the image — leaves of random 0 are black, of random 1 white."""
-    means = {}
+    images = {}
     for leaf_random in (0.0, 1.0):
         on = render(f"random_arrays_{leaf_random}", random_forest(True, leaf_random), size=(64, 64), samples=16)
         off = render(f"random_objects_{leaf_random}", random_forest(False, leaf_random), size=(64, 64), samples=16)
         difference = abs(on - off).max(axis=2)
-        assert difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01,             (leaf_random, difference.mean(), (difference > 0.02).mean())
-        means[leaf_random] = float(on.mean())
-    assert means[1.0] > means[0.0] + 0.05, f"the leaves' random reached the image: {means}"
+        assert difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01, \
+            (leaf_random, difference.mean(), (difference > 0.02).mean())
+        images[leaf_random] = on
+    # the six leaves (about 3 % of the frame against the white dome) turn from black to white, nothing else changes
+    leaves = (images[1.0] - images[0.0]).min(axis=2) > 0.5
+    assert 40 < leaves.sum() < 400, f"the leaves' random reached the image ({leaves.sum()} leaf pixels changed)"
 
 
 def write_cloud(path: Path) -> None:
