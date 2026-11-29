@@ -18,6 +18,7 @@
 #include "hydra/resync_scene_index.h"
 #include "hydra/scene_indices.h"
 #include "hydra/session.h"
+#include "hydra/stage_scene.h"
 #include "scene/camera.h"
 #include "scene/film.h"
 #include "scene/instance.h"
@@ -58,6 +59,7 @@
 #include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/stagePopulationMask.h>
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdRender/product.h>
@@ -453,6 +455,7 @@ struct Options {
   bool stats = false;
   bool cycles_defaults = false;
   bool shaders = false;
+  bool embedded = false; /* test: the stage's prims through HdCyclesStageScene */
   DisplayImage display; /* for .png / .jpg images */
 };
 
@@ -601,6 +604,9 @@ Options parse(int argc, const char **argv)
     }
     else if (arg == "--shaders") {
       o.shaders = true;
+    }
+    else if (arg == "--embedded") {
+      o.embedded = true;
     }
     else if (arg == "--display") {
       o.display.display = value();
@@ -1059,7 +1065,23 @@ int render(const Options &o)
   render_index->InsertSceneIndex(merging, root, false);
   /* The stage last, as USD's imaging engine does: scene indices that keep state from the prims added (light linking,
    * render passes, geometry lights) are in the chain when the stage's prims arrive. */
-  stage_index->SetStage(stage);
+  unique_ptr<HdCyclesStageScene> embedded_scene;
+  if (o.embedded) {
+    /* A test of the embedded delegate (USD Nodes ADR 0087 › F2, as Blender's Cycles renders USD proxies): this
+     * program's render index gets the cameras and render settings only, HdCyclesStageScene the whole stage into the
+     * same session, embedded — this program keeps the world and the settings, as Blender does. */
+    UsdStagePopulationMask mask;
+    for (const UsdPrim &prim : stage->Traverse()) {
+      if (prim.IsA<UsdGeomCamera>() || prim.IsA<UsdRenderSettingsBase>() || prim.IsA<UsdRenderVar>()) {
+        mask.Add(prim.GetPath());
+      }
+    }
+    stage_index->SetStage(UsdStage::OpenMasked(stage->GetRootLayer(), mask));
+    embedded_scene = make_unique<HdCyclesStageScene>(session.get(), stage);
+  }
+  else {
+    stage_index->SetStage(stage);
+  }
   stage_index->SetTime(UsdTimeCode(frames.front()));
 
   HdTaskContext task_context;
@@ -1108,6 +1130,10 @@ int render(const Options &o)
     render_index->EnqueueCollectionToSync(collection);
     render_index->SyncAll(&tasks, &task_context);
     delegate.CommitResources(&render_index->GetChangeTracker());
+    if (embedded_scene) {
+      const thread_scoped_lock lock(scene->mutex); /* as the host's sync holds it */
+      embedded_scene->sync(frame);
+    }
 
     const HdCyclesCamera *camera = dynamic_cast<const HdCyclesCamera *>(
         render_index->GetSprim(HdPrimTypeTokens->camera, camera_path));

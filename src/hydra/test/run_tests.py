@@ -254,7 +254,8 @@ class Renderer:
         (folder / "grey128.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
                                             + chunk(b"IDAT", zlib.compress(grey)) + chunk(b"IEND", b""))
 
-    def __call__(self, name: str, usda: str, size=(48, 48), samples=32, camera_path="/world/cam", channel=""):
+    def __call__(self, name: str, usda: str, size=(48, 48), samples=32, camera_path="/world/cam", channel="",
+                 extra=()):
         """Linear RGB pixels (rows top down) of the stage; with ``channel`` (as "Depth.Z"), that channel of the
         multilayer EXR the stage's RenderVars ask for."""
         import numpy as np
@@ -264,7 +265,7 @@ class Renderer:
         usd.write_text(usda)
         command = [self.path, str(usd), str(self.folder / f"{name}.####.exr"), "--frames", "1",
                    "--resolution", f"{size[0]}x{size[1]}", "--samples", str(samples), "--camera", camera_path,
-                   "--device", self.device]
+                   "--device", self.device, *extra]
         result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
         self.output = result.stdout
         image = self.folder / f"{name}.0001.exr"
@@ -1263,6 +1264,72 @@ def Scope "Render"
     }}
 }}
 """
+
+
+EMBEDDED = """def Xform "world"
+{
+    def Mesh "ground"
+    {
+        point3f[] points = [(-5,-5,0),(5,-5,0),(5,5,0),(-5,5,0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0,1,2,3]
+    }
+    def Material "orange"
+    {
+        token outputs:mtlx:surface.connect = </world/orange/pbr.outputs:out>
+        def Shader "pbr"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            color3f inputs:base_color = (0.9, 0.4, 0.1)
+            token outputs:out
+        }
+    }
+    def PointInstancer "boxes"
+    {
+        rel prototypes = [</world/boxes/proto/box>]
+        int[] protoIndices = [0, 0, 0, 0]
+        point3f[] positions = [(-1.5,-1.5,0.5),(1.5,-1.5,0.5),(-1.5,1.5,0.5),(1.5,1.5,0.5)]
+        def Scope "proto"
+        {
+            def Cube "box" (prepend apiSchemas = ["MaterialBindingAPI"])
+            {
+                double size = 1
+                rel material:binding = </world/orange>
+            }
+        }
+    }
+    def DistantLight "sun"
+    {
+        float inputs:intensity = 3
+        float3 xformOp:rotateXYZ = (30, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Camera "cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+"""
+
+
+def test_embedded_stage_renders_as_the_delegate(render):
+    """HdCyclesStageScene (USD Nodes ADR 0087 › F2: USD proxies in Blender's Cycles): the stage's prims synced into a
+    host's session by the delegate in embedded mode render as the delegate renders them itself — a point instancer of
+    implicit cubes with a MaterialX material, a light; the host (here cycles_usd_render) keeps the world."""
+    import numpy as np
+
+    usda = HEADER % 1 + EMBEDDED
+    own = render("embedded_own", usda, size=(64, 64), samples=64)
+    embedded = render("embedded_host", usda, size=(64, 64), samples=64, extra=("--embedded",))
+    orange = (embedded[..., 0] > 0.1) & (embedded[..., 0] > 2 * embedded[..., 2])
+    assert orange.sum() > 200, f"the instanced MaterialX boxes reached the image ({orange.sum()} orange pixels)"
+    assert abs(float(own.mean()) - float(embedded.mean())) < 0.02 * max(float(own.mean()), 1e-3) + 0.002,         f"embedded {embedded.mean():.4f} against the delegate's own {own.mean():.4f}"
+    assert float(np.abs(own - embedded).mean()) < 0.03, "the same image within noise"
 
 
 def test_nested_volumes(render):
