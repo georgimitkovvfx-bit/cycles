@@ -1356,7 +1356,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_nested_volumes]
+         test_id_aovs, test_instance_arrays, test_nested_volumes, test_embedded_stage_renders_as_the_delegate]
 
 
 def main() -> int:
