@@ -250,14 +250,18 @@ bool HdCyclesSession::ExclusiveSync() const
 SceneLock::SceneLock(const HdRenderParam *renderParam, const bool holdRender)
     : scene(static_cast<const HdCyclesSession *>(renderParam)->session->scene.get()),
       session(const_cast<HdCyclesSession *>(static_cast<const HdCyclesSession *>(renderParam))),
-      sceneLock(scene->mutex)
+      sceneLock(scene->mutex, std::defer_lock)
 {
+  /* Embedded: the host's sync called us with the scene locked. */
+  if (!session->embedded) {
+    sceneLock.lock();
+  }
   /* Hydra deletes or rewrites geometry while the session thread renders (viewports), and the CPU
    * BVH reads the meshes' arrays in place (Embree's shared buffers): stop rendering until the
    * render pass resets the session. Only for geometry: holding cancels the samples in flight, and
    * every frame takes the lock (CommitResources). Hosts with an exclusive sync never render
    * meanwhile. */
-  if (holdRender && !session->ExclusiveSync()) {
+  if (holdRender && !session->embedded && !session->ExclusiveSync()) {
     session->session->hold_render();
   }
   /* The session thread unlocks the scene while it loads kernels (Scene::device_update), then
@@ -275,8 +279,8 @@ SceneLock::~SceneLock()
   }
 }
 
-HdCyclesSession::HdCyclesSession(Session *session_, const bool keep_nodes)
-    : session(session_), keep_nodes(keep_nodes), _ownCyclesSession(false)
+HdCyclesSession::HdCyclesSession(Session *session_, const bool keep_nodes, const bool embedded)
+    : session(session_), keep_nodes(keep_nodes), embedded(embedded), _ownCyclesSession(false)
 {
 }
 
@@ -413,6 +417,9 @@ void HdCyclesSession::UpdateScene()
   Scene *const scene = session->scene.get();
 
   FlushDeletedNodes();
+  if (embedded) {
+    return; /* the world, the background and the light sets are the host's */
+  }
 
   // Update background depending on presence of a background light. The session thread may have
   // cleared the light manager's tags since a light was added or removed.

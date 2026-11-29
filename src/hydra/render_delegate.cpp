@@ -596,11 +596,12 @@ HdCyclesResyncSceneIndexPtr FindResyncSceneIndex(const HdSceneIndexBaseRefPtr &s
 
 HdCyclesDelegate::HdCyclesDelegate(const HdRenderSettingsMap &settingsMap,
                                    Session *session_,
-                                   const bool keep_nodes)
+                                   const bool keep_nodes,
+                                   const bool embedded)
     : HdRenderDelegate()
 {
   if (session_) {
-    _renderParam = std::make_unique<HdCyclesSession>(session_, keep_nodes);
+    _renderParam = std::make_unique<HdCyclesSession>(session_, keep_nodes, embedded);
   }
   else {
     const SessionParams params = GetSessionParams(settingsMap);
@@ -608,7 +609,9 @@ HdCyclesDelegate::HdCyclesDelegate(const HdRenderSettingsMap &settingsMap,
   }
 
   _settingsMap = settingsMap;
-  ApplyKarmaDefaults();
+  if (!embedded) { /* the host's integrator and default volume */
+    ApplyKarmaDefaults();
+  }
   for (const auto &setting : settingsMap) {
     // Skip over the settings known to be used for initialization only
     if (IsSessionSetting(setting.first)) {

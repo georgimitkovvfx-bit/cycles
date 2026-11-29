@@ -54,6 +54,7 @@ set(SRC_HD_CYCLES_HEADERS
   resync_scene_index.h
   scene_indices.h
   session.h
+  stage_scene.h
   util.h
   volume.h
 )
@@ -86,6 +87,7 @@ set(SRC_HD_CYCLES
   resync_scene_index.cpp
   scene_indices.cpp
   session.cpp
+  stage_scene.cpp
   util.cpp
   volume.cpp
 )

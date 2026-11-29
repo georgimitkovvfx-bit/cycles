@@ -43,7 +43,10 @@ struct SceneLock {
 
 class HdCyclesSession final : public PXR_NS::HdRenderParam {
  public:
-  HdCyclesSession(CCL_NS::Session *session_, const bool keep_nodes);
+  /* `embedded`: the host's own sync holds the scene lock and owns the scene's world, background, integrator and
+   * light sets; the delegate only adds and removes its prims (USD Nodes ADR 0087 › F2: a stage inside Blender's
+   * Cycles). */
+  HdCyclesSession(CCL_NS::Session *session_, const bool keep_nodes, const bool embedded = false);
   HdCyclesSession(const CCL_NS::SessionParams &params, const CCL_NS::SceneParams &scene_params);
   ~HdCyclesSession() override;
 
@@ -523,6 +526,7 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
 
   CCL_NS::Session *session;
   bool keep_nodes;
+  bool embedded = false;
 
   std::atomic<bool> resyncMaterials = false;
   std::atomic<bool> resyncRprims = false;
