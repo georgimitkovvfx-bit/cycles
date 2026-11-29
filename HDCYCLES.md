@@ -95,7 +95,8 @@ into `main` with `./test_all.sh --merge <branch>`:
 * on our machines, hdcycles-blender's `test_all.sh` with the branch checked out in `../cycles`: the merge gate runs
   every build and suite the branch's changed paths reach (`tests.toml`: the render tests on every device, USD Nodes'
   suites on 5.2 and 5.3, `houdini_test.sh`, `usdview_test.sh`, the 15 husk scripts against Karma), `--plan` shows
-  what and why; `test_all.sh --full` runs everything, before a release (USD Nodes plan 31);
+  what and why, and a step whose inputs already passed on either machine is not run again (the `test-results`
+  branch of hdcycles-blender); `test_all.sh --full` runs everything, before a release (USD Nodes plan 31);
 * for the Houdini GUI (LOPs, Material Builder), a check by hand.
 
 ## Upgrading
