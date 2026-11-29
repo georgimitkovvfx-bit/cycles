@@ -1522,6 +1522,10 @@ struct KernelObjectInstance {
   /* Its placements' light tree emitters (an emissive object): from here in instance_light_to_tree, by flattened
    * index; -1 for others. */
   int light_offset;
+  /* Its placements' random ids an application gave (InstanceArray::placement_random_ids, USD Nodes plan 32 › B2):
+   * from here in instance_placement_random_ids, by flattened index; -1 without. */
+  int placement_random_offset;
+  int pad[3];
 };
 static_assert_align(KernelObjectInstance, 16);
 

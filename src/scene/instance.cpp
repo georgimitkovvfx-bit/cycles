@@ -535,7 +535,8 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   vector<float> colors;
   vector<uint> random_ids;
   vector<float> dupli;
-  object_instance[0] = {-1, 0, 0, -1};
+  vector<uint> placement_random_ids;
+  object_instance[0] = {-1, 0, 0, -1, -1, {0, 0, 0}};
   size_t num_instance_lights = 0;
   vector<Transform> inverse_transforms;
   vector<DecomposedTransform> motion;
@@ -544,7 +545,7 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   static const ustring instance_id("instanceId");
   for (Object *object : scene->objects) {
     KernelObjectInstance &placed = object_instance[object->index];
-    placed = {-1, 0, 0, -1};
+    placed = {-1, 0, 0, -1, -1, {0, 0, 0}};
     const InstanceArray *root = object->instance_root;
     object->instance_levels_offset = root ? int(levels.size()) : -1;
     object->instance_light_offset = -1;
@@ -582,6 +583,11 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
     }
     placed.levels_offset = int(levels.size());
     placed.name_hash = hash_string(object->get_geometry()->name.c_str());
+    if (!root->placement_random_ids.empty() && root->placement_random_ids.size() == num_placements(object)) {
+      placed.placement_random_offset = int(placement_random_ids.size());
+      placement_random_ids.insert(
+          placement_random_ids.end(), root->placement_random_ids.begin(), root->placement_random_ids.end());
+    }
     const Object *prototype = chain_prototype(root);
     const bool keep_color = prototype && [&] {
       for (const InstanceArray *array = root; array; array = array->object ? nullptr : array->group->arrays[0]) {
@@ -684,6 +690,9 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   float *kdupli = dscene->instance_dupli.alloc(std::max(dupli.size(), size_t(1)));
   std::copy(dupli.begin(), dupli.end(), kdupli);
   dscene->instance_dupli.copy_to_device();
+  uint *kplacement = dscene->instance_placement_random_ids.alloc(std::max(placement_random_ids.size(), size_t(1)));
+  std::copy(placement_random_ids.begin(), placement_random_ids.end(), kplacement);
+  dscene->instance_placement_random_ids.copy_to_device();
   DecomposedTransform *kmotion = dscene->instance_motion.alloc(std::max(motion.size(), size_t(1)));
   std::copy(motion.begin(), motion.end(), kmotion);
   dscene->instance_motion.copy_to_device();
@@ -816,6 +825,11 @@ void InstanceExpansion::place(Object *prototype, const bool keep_color, const ve
       uv = array->dupli_uvs[level->element];
       found_uv = true;
     }
+  }
+  if (const InstanceArray *root = chain.empty() ? nullptr : chain.front().array;
+      root && flat < root->placement_random_ids.size())
+  {
+    random_id = root->placement_random_ids[flat];
   }
   object->set_random_id(random_id);
   object->set_dupli_generated(generated);

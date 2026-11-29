@@ -33,6 +33,7 @@ KERNEL_DATA_ARRAY(KernelInstanceLevel, instance_levels)
 KERNEL_DATA_ARRAY(Transform, instance_transforms)
 KERNEL_DATA_ARRAY(float, instance_colors)
 KERNEL_DATA_ARRAY(uint, instance_random_ids)
+KERNEL_DATA_ARRAY(uint, instance_placement_random_ids)
 KERNEL_DATA_ARRAY(float, instance_dupli)
 KERNEL_DATA_ARRAY(DecomposedTransform, instance_motion)
 /* Cycles' own BVH: each element's inverse transform (the innermost level's with the object's own), and per level the

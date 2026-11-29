@@ -53,6 +53,10 @@ class InstanceArray {
   vector<uint> random_ids;
   vector<float3> dupli_generated;
   vector<float2> dupli_uvs;
+  /* On a chain's root array: a random id per placement of the chain's prototype, outer-major (its flattened index),
+   * winning over every level's `random_ids` — for an application whose random id of a nested copy depends on every
+   * level's id (Blender's). Empty: as above. */
+  vector<uint> placement_random_ids;
 
   size_t size() const
   {

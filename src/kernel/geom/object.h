@@ -174,6 +174,10 @@ ccl_device_inline float object_instance_random_number(KernelGlobals kg,
                                                       const uint instance)
 {
   const KernelObjectInstance placed = kernel_data_fetch(object_instance, object);
+  if (placed.placement_random_offset >= 0) {
+    const uint id = kernel_data_fetch(instance_placement_random_ids, placed.placement_random_offset + int(instance));
+    return (float)id * (1.0f / (float)0xFFFFFFFF);
+  }
   for (int l = placed.num_levels - 1; l >= 0; l--) {
     const KernelInstanceLevel level = kernel_data_fetch(instance_levels, placed.levels_offset + l);
     if (level.random_offset >= 0) {
