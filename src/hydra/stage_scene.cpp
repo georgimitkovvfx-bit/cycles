@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include "hydra/stage_scene.h"
+#include "hydra/cube_normals_scene_index.h"
 #include "hydra/render_delegate.h"
+#include "hydra/resync_scene_index.h"
+#include "hydra/scene_indices.h"
 
 #include "util/unique_ptr.h"
 
-#include <pxr/imaging/hd/flatteningSceneIndex.h>
 #include <pxr/imaging/hd/legacyTaskFactory.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
@@ -18,9 +20,10 @@
 #include <pxr/imaging/hd/task.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/extComputationPrimvarPruningSceneIndex.h>
+#include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
 #include <pxr/usd/usdGeom/metrics.h>
-#include <pxr/usdImaging/usdImaging/flattenedDataSourceProviders.h>
 #include <pxr/usdImaging/usdImaging/materialBindingsResolvingSceneIndex.h>
+#include <pxr/usdImaging/usdImaging/sceneIndices.h>
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
@@ -71,13 +74,39 @@ HdCyclesStageScene::HdCyclesStageScene(Session *session, const UsdStageRefPtr &s
   impl->delegate = make_unique<HdCyclesDelegate>(settings, session, false, true);
   impl->render_index.reset(HdRenderIndex::New(impl->delegate.get(), {}));
 
-  /* As HdCyclesFileReader: skinning and other computations, flattening, resolved material bindings. */
-  impl->stage_si = UsdImagingStageSceneIndex::New(nullptr);
-  impl->stage_si->SetStage(stage);
-  HdSceneIndexBaseRefPtr filtered = impl->stage_si;
+  /* As cycles_usd_render: USD's standard chain (native and point instancing, draw modes, flattening), the delegate's
+   * scene indices (made here, not registered: the host may load the Hydra plugin too), resolved material bindings,
+   * implicit shapes as meshes (the delegate draws meshes only) with the cubes' face normals. */
+  UsdImagingCreateSceneIndicesInfo create_info;
+  const UsdImagingSceneIndices scene_indices = UsdImagingCreateSceneIndices(create_info);
+  impl->stage_si = scene_indices.stageSceneIndex;
+  if (scene_indices.postInstancingNoticeBatchingSceneIndex) {
+    /* Every change at once: a frame's time change must reach the render index before it syncs. */
+    scene_indices.postInstancingNoticeBatchingSceneIndex->SetBatchingEnabled(false);
+  }
+  HdSceneIndexBaseRefPtr filtered = HdCyclesAppendSceneIndices(scene_indices.finalSceneIndex);
+  if (const HdCyclesResyncSceneIndexRefPtr resync = TfDynamic_cast<HdCyclesResyncSceneIndexRefPtr>(filtered)) {
+    resync->SetTimeCodesPerSecond(stage->GetTimeCodesPerSecond());
+  }
   filtered = HdSiExtComputationPrimvarPruningSceneIndex::New(filtered);
-  filtered = HdFlatteningSceneIndex::New(filtered, UsdImagingFlattenedDataSourceProviders());
   filtered = UsdImagingMaterialBindingsResolvingSceneIndex::New(filtered, nullptr);
+  const HdSceneIndexBaseRefPtr shapes = filtered;
+  const HdDataSourceBaseHandle to_mesh = HdRetainedTypedSampledDataSource<TfToken>::New(
+      HdsiImplicitSurfaceSceneIndexTokens->toMesh);
+  filtered = HdsiImplicitSurfaceSceneIndex::New(filtered,
+                                                HdRetainedContainerDataSource::New(HdPrimTypeTokens->sphere,
+                                                                                   to_mesh,
+                                                                                   HdPrimTypeTokens->cube,
+                                                                                   to_mesh,
+                                                                                   HdPrimTypeTokens->cone,
+                                                                                   to_mesh,
+                                                                                   HdPrimTypeTokens->cylinder,
+                                                                                   to_mesh,
+                                                                                   HdPrimTypeTokens->capsule,
+                                                                                   to_mesh,
+                                                                                   HdPrimTypeTokens->plane,
+                                                                                   to_mesh));
+  filtered = CubeNormalsSceneIndex::New(filtered, shapes);
 
   const SdfPath root = SdfPath::AbsoluteRootPath();
   impl->collection = HdRprimCollection(HdTokens->geometry, HdReprSelector(HdReprTokens->smoothHull));
@@ -99,6 +128,7 @@ HdCyclesStageScene::HdCyclesStageScene(Session *session, const UsdStageRefPtr &s
   merging_si->AddInputScene(filtered, root);
   merging_si->AddInputScene(task_si, root);
   impl->render_index->InsertSceneIndex(merging_si, root, false);
+  impl->stage_si->SetStage(stage);
 }
 
 HdCyclesStageScene::~HdCyclesStageScene()

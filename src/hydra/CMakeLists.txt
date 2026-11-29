@@ -26,6 +26,7 @@ list(REMOVE_ITEM LIB bf::dependencies::optional::python)
 set(SRC_HD_CYCLES_HEADERS
   camera.h
   config.h
+  cube_normals_scene_index.h
   curves.h
   field.h
   file_reader.h

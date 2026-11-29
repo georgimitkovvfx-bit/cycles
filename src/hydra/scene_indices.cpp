@@ -146,4 +146,35 @@ void HdCyclesRegisterSceneIndices()
 #endif
 }
 
+HdSceneIndexBaseRefPtr HdCyclesAppendSceneIndices(const HdSceneIndexBaseRefPtr &input)
+{
+#if PXR_VERSION >= 2408
+  /* In the order HdCyclesRegisterSceneIndices gives them: at the start the procedurals, then tetrahedral meshes and
+   * NURBS; at the end the render pass, geometry lights, the host's prefix, light linking; last the resync. */
+  HdSceneIndexBaseRefPtr scene = HdGpGenerativeProceduralResolvingSceneIndex::New(input);
+  scene = HdsiNurbsApproximatingSceneIndex::New(HdsiTetMeshConversionSceneIndex::New(scene));
+  scene = HdCyclesRenderPassSceneIndex::New(HdsiRenderPassPruneSceneIndex::New(scene));
+  scene = HdCyclesGeometryLightSceneIndex::New(scene);
+  scene = HdCyclesLinkPrefixSceneIndex::New(scene);
+  const VtArray<TfToken> lightTypes(HdLightPrimTypeTokens().begin(), HdLightPrimTypeTokens().end());
+  const VtArray<TfToken> geometryTypes = {HdPrimTypeTokens->mesh,
+                                          HdPrimTypeTokens->basisCurves,
+                                          HdPrimTypeTokens->points,
+                                          HdPrimTypeTokens->particleField,
+                                          HdPrimTypeTokens->volume};
+  scene = HdsiLightLinkingSceneIndex::New(
+      scene,
+      HdRetainedContainerDataSource::New(
+          HdsiLightLinkingSceneIndexTokens->lightPrimTypes,
+          HdRetainedTypedSampledDataSource<VtArray<TfToken>>::New(lightTypes),
+          HdsiLightLinkingSceneIndexTokens->lightFilterPrimTypes,
+          HdRetainedTypedSampledDataSource<VtArray<TfToken>>::New(VtArray<TfToken>{HdPrimTypeTokens->lightFilter}),
+          HdsiLightLinkingSceneIndexTokens->geometryPrimTypes,
+          HdRetainedTypedSampledDataSource<VtArray<TfToken>>::New(geometryTypes)));
+  return HdCyclesResyncSceneIndex::New(scene);
+#else
+  return input;
+#endif
+}
+
 HDCYCLES_NAMESPACE_CLOSE_SCOPE
