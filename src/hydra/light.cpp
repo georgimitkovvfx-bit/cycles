@@ -106,6 +106,12 @@ void HdCyclesLight::Sync(HdSceneDelegate *sceneDelegate,
   if (*dirtyBits == DirtyBits::Clean) {
     return;
   }
+  /* Embedded, the world is the host's (Blender's World lights USD proxies too): a dome would be a second background
+   * light sampling it again. */
+  if (_lightType == HdPrimTypeTokens->domeLight && static_cast<HdCyclesSession *>(renderParam)->embedded) {
+    *dirtyBits = DirtyBits::Clean;
+    return;
+  }
 
   Initialize(renderParam);
 

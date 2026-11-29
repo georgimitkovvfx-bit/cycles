@@ -60,6 +60,8 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/stagePopulationMask.h>
+#include <pxr/usd/usdLux/domeLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdRender/product.h>
@@ -1069,10 +1071,12 @@ int render(const Options &o)
   if (o.embedded) {
     /* A test of the embedded delegate (USD Nodes ADR 0087 › F2, as Blender's Cycles renders USD proxies): this
      * program's render index gets the cameras and render settings only, HdCyclesStageScene the whole stage into the
-     * same session, embedded — this program keeps the world and the settings, as Blender does. */
+     * same session, embedded — this program keeps the world (its dome lights) and the settings, as Blender does. */
     UsdStagePopulationMask mask;
     for (const UsdPrim &prim : stage->Traverse()) {
-      if (prim.IsA<UsdGeomCamera>() || prim.IsA<UsdRenderSettingsBase>() || prim.IsA<UsdRenderVar>()) {
+      if (prim.IsA<UsdGeomCamera>() || prim.IsA<UsdRenderSettingsBase>() || prim.IsA<UsdRenderVar>() ||
+          prim.IsA<UsdLuxDomeLight>() || prim.IsA<UsdLuxDomeLight_1>())
+      {
         mask.Add(prim.GetPath());
       }
     }

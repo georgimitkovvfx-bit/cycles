@@ -1298,11 +1298,16 @@ EMBEDDED = """def Xform "world"
             }
         }
     }
-    def DistantLight "sun"
+    def DomeLight "sky"
     {
-        float inputs:intensity = 3
-        float3 xformOp:rotateXYZ = (30, 20, 0)
-        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+        float inputs:intensity = 0.5
+    }
+    def SphereLight "lamp"
+    {
+        float inputs:intensity = 30
+        float inputs:radius = 0.5
+        double3 xformOp:translate = (0, 0, 4)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
     }
     def Camera "cam"
     {
@@ -1320,7 +1325,8 @@ EMBEDDED = """def Xform "world"
 def test_embedded_stage_renders_as_the_delegate(render):
     """HdCyclesStageScene (USD Nodes ADR 0087 › F2: USD proxies in Blender's Cycles): the stage's prims synced into a
     host's session by the delegate in embedded mode render as the delegate renders them itself — a point instancer of
-    implicit cubes with a MaterialX material, a light; the host (here cycles_usd_render) keeps the world."""
+    implicit cubes with a MaterialX material, a sphere light; the host (here cycles_usd_render) keeps the world: the
+    dome is its own, the embedded delegate makes nothing of it."""
     import numpy as np
 
     usda = HEADER % 1 + EMBEDDED
