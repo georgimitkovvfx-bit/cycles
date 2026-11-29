@@ -85,8 +85,9 @@ Why h22 is the base, and the inventory of both delegates: USD Nodes `docs/27a_cy
 
 Built by hdcycles-blender's `build.sh` (its README): the Blender 5.2 and 5.3 add-ons against Blender's own
 libraries, Houdini 22 (`build.sh houdini`), Pixar's USD 26.08 (`build.sh usdview`), CUDA kernels for
-`sm_75;sm_86;sm_89;sm_120;compute_75` (CUDA 13: Turing and newer). A change is done when every test passes on
-every build:
+`sm_75;sm_86;sm_89;sm_120;compute_75` (CUDA 13: Turing and newer) and the OptiX kernels, built once by
+`build.sh kernels` and copied into every build. A change is done when every test passes on every build, and goes
+into `main` with `./test_all.sh --merge <branch>`:
 
 * `make test` here: Cycles' unit tests and the delegate's render tests (`src/hydra/test/run_tests.py`: a dome's
   radiance, texture colour spaces, MaterialX, light and shadow links, implicit shapes and units, curves). GitHub's CI
@@ -106,4 +107,6 @@ Official Cycles and hdCycles-h22 both move fast. Merge each, never let them pile
    ones to look after.
 3. Rebuild every target (`build.sh configure build install deploy` for 5.2 and 5.3, `houdini`, `usdview`) and run
    every test above. Fix, with a test for each fix.
-4. Fast-forward `main`, tag `hdcycles-<yyyy.mm.dd>`, push both. Record the merge in USD Nodes' `docs/PROGRESS.md`.
+4. Move `main` with hdcycles-blender's `./test_all.sh --merge <branch>` (a fast forward of the commit that passed,
+   without writing a file: `git checkout main && git merge --ff-only` rewrote every changed file twice and rebuilt
+   every kernel), tag `hdcycles-<yyyy.mm.dd>`, push both. Record the merge in USD Nodes' `docs/PROGRESS.md`.
