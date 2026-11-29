@@ -533,6 +533,8 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   vector<KernelInstanceLevel> levels;
   vector<Transform> transforms;
   vector<float> colors;
+  vector<uint> random_ids;
+  vector<float> dupli;
   object_instance[0] = {-1, 0, 0, -1};
   size_t num_instance_lights = 0;
   vector<Transform> inverse_transforms;
@@ -599,7 +601,8 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       level.color_offset = -1;
       level.motion_offset = 0;
       level.num_steps = 1;
-      level.pad[0] = level.pad[1] = 0;
+      level.random_offset = -1;
+      level.dupli_offset = -1;
       /* The centre step (the frame) for still use, all steps decomposed when the elements move. */
       const vector<Transform> &centre = array->steps[array->steps.size() / 2];
       transforms.insert(transforms.end(), centre.begin(), centre.end());
@@ -621,6 +624,24 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       for (const Transform &tfm : centre) {
         inverse_transforms.push_back(
             transform_inverse(array->object ? tfm * object->get_tfm() : tfm));
+      }
+      if (array->random_ids.size() == array->size() && array->size()) {
+        level.random_offset = int(random_ids.size());
+        random_ids.insert(random_ids.end(), array->random_ids.begin(), array->random_ids.end());
+      }
+      if ((array->dupli_generated.size() == array->size() || array->dupli_uvs.size() == array->size()) &&
+          array->size())
+      {
+        /* generated xyz, uv xy: 5 floats an element (the prototype's where one of the two is not authored) */
+        level.dupli_offset = int(dupli.size());
+        const Object *proto = chain_prototype(root);
+        for (size_t e = 0; e < array->size(); e++) {
+          const float3 g = e < array->dupli_generated.size() ? array->dupli_generated[e] :
+                                                                (proto ? proto->get_dupli_generated() : zero_float3());
+          const float2 uv = e < array->dupli_uvs.size() ? array->dupli_uvs[e] :
+                                                           (proto ? proto->get_dupli_uv() : zero_float2());
+          dupli.insert(dupli.end(), {g.x, g.y, g.z, uv.x, uv.y});
+        }
       }
       if (!array->colors.empty() && !keep_color) {
         level.color_offset = int(colors.size());
@@ -657,6 +678,12 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   std::copy(transforms.begin(), transforms.end(), ktransforms);
   float *kcolors = dscene->instance_colors.alloc(std::max(colors.size(), size_t(1)));
   std::copy(colors.begin(), colors.end(), kcolors);
+  uint *krandom = dscene->instance_random_ids.alloc(std::max(random_ids.size(), size_t(1)));
+  std::copy(random_ids.begin(), random_ids.end(), krandom);
+  dscene->instance_random_ids.copy_to_device();
+  float *kdupli = dscene->instance_dupli.alloc(std::max(dupli.size(), size_t(1)));
+  std::copy(dupli.begin(), dupli.end(), kdupli);
+  dscene->instance_dupli.copy_to_device();
   DecomposedTransform *kmotion = dscene->instance_motion.alloc(std::max(motion.size(), size_t(1)));
   std::copy(motion.begin(), motion.end(), kmotion);
   dscene->instance_motion.copy_to_device();
@@ -728,10 +755,11 @@ void InstanceExpansion::place(Object *prototype, const bool keep_color, const ve
 {
 
   /* The prototype's settings, geometry and shaders; what differs per placement is set below. */
-  static const ustring tfm_name("tfm"), motion_name("motion"), color_name("color"), random_name("random_id");
+  static const ustring tfm_name("tfm"), motion_name("motion"), color_name("color"), random_name("random_id"),
+      generated_name("dupli_generated"), uv_name("dupli_uv");
   for (const SocketType &socket : Object::get_node_type()->inputs) {
     if (socket.name == tfm_name || socket.name == motion_name || socket.name == color_name ||
-        socket.name == random_name)
+        socket.name == random_name || socket.name == generated_name || socket.name == uv_name)
     {
       continue;
     }
@@ -770,7 +798,28 @@ void InstanceExpansion::place(Object *prototype, const bool keep_color, const ve
   for (const Level &level : chain) {
     flat = flat * uint(level.array->size()) + uint(level.element);
   }
-  object->set_random_id(hash_uint2(hash_string(prototype->get_geometry()->name.c_str()), flat));
+  uint random_id = hash_uint2(hash_string(prototype->get_geometry()->name.c_str()), flat);
+  float3 generated = prototype->get_dupli_generated();
+  float2 uv = prototype->get_dupli_uv();
+  bool found_random = false, found_generated = false, found_uv = false;
+  for (auto level = chain.rbegin(); level != chain.rend(); ++level) {
+    const InstanceArray *array = level->array;
+    if (!found_random && level->element < array->random_ids.size()) {
+      random_id = array->random_ids[level->element];
+      found_random = true;
+    }
+    if (!found_generated && level->element < array->dupli_generated.size()) {
+      generated = array->dupli_generated[level->element];
+      found_generated = true;
+    }
+    if (!found_uv && level->element < array->dupli_uvs.size()) {
+      uv = array->dupli_uvs[level->element];
+      found_uv = true;
+    }
+  }
+  object->set_random_id(random_id);
+  object->set_dupli_generated(generated);
+  object->set_dupli_uv(uv);
 
   /* Colour and attributes of the innermost level that has them. */
   float3 color = prototype->get_color();

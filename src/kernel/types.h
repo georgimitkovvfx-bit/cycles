@@ -1534,7 +1534,10 @@ struct KernelInstanceLevel {
    * instance_motion; num_steps 1 when they do not. */
   int motion_offset;
   int num_steps;
-  int pad[2];
+  /* Per-copy values an application gave (USD Nodes plan 32 › A), -1 without: into instance_random_ids (a random id an
+   * element) and instance_dupli (generated xyz, uv xy: 5 floats an element). */
+  int random_offset;
+  int dupli_offset;
 };
 static_assert_align(KernelInstanceLevel, 16);
 

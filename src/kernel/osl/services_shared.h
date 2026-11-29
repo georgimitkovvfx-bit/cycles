@@ -1143,11 +1143,11 @@ ccl_device_inline bool osl_shared_get_object_standard_attribute(KernelGlobals kg
     return set_attribute(f, type, derivatives, val);
   }
   if (name == DeviceStrings::u_geom_dupli_generated) {
-    const float3 f = object_dupli_generated(kg, sd->object);
+    const float3 f = object_dupli_generated(kg, sd);
     return set_attribute(f, type, derivatives, val);
   }
   if (name == DeviceStrings::u_geom_dupli_uv) {
-    const float3 f = object_dupli_uv(kg, sd->object);
+    const float3 f = object_dupli_uv(kg, sd);
     return set_attribute(f, type, derivatives, val);
   }
   if (name == DeviceStrings::u_material_index) {
@@ -1155,7 +1155,7 @@ ccl_device_inline bool osl_shared_get_object_standard_attribute(KernelGlobals kg
     return set_attribute(f, type, derivatives, val);
   }
   if (name == DeviceStrings::u_object_random) {
-    const float f = object_random_number(kg, sd->object);
+    const float f = object_random_number(kg, sd);
     return set_attribute(f, type, derivatives, val);
   }
 

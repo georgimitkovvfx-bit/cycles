@@ -167,13 +167,45 @@ ccl_device_inline float3 object_instance_color(KernelGlobals kg, const int objec
   return make_float3(kobject->color[0], kobject->color[1], kobject->color[2]);
 }
 
-/* As the object a placement used to be (InstanceExpansion): hash(geometry name, flattened index). */
+/* The innermost level's random id an application gave, else as the object a placement used to be
+ * (InstanceExpansion): hash(geometry name, flattened index). */
 ccl_device_inline float object_instance_random_number(KernelGlobals kg,
                                                       const int object,
                                                       const uint instance)
 {
-  const uint hash = hash_uint2(kernel_data_fetch(object_instance, object).name_hash, instance);
+  const KernelObjectInstance placed = kernel_data_fetch(object_instance, object);
+  for (int l = placed.num_levels - 1; l >= 0; l--) {
+    const KernelInstanceLevel level = kernel_data_fetch(instance_levels, placed.levels_offset + l);
+    if (level.random_offset >= 0) {
+      const uint id = kernel_data_fetch(instance_random_ids,
+                                        level.random_offset + int(object_instance_element(level, instance)));
+      return (float)id * (1.0f / (float)0xFFFFFFFF);
+    }
+  }
+  const uint hash = hash_uint2(placed.name_hash, instance);
   return (float)hash * (1.0f / (float)0xFFFFFFFF);
+}
+
+/* The innermost level's dupli coordinates (generated xyz, uv xy) an application gave; false without. */
+ccl_device_inline bool object_instance_dupli(KernelGlobals kg,
+                                             const int object,
+                                             const uint instance,
+                                             ccl_private float3 *generated,
+                                             ccl_private float3 *uv)
+{
+  const KernelObjectInstance placed = kernel_data_fetch(object_instance, object);
+  for (int l = placed.num_levels - 1; l >= 0; l--) {
+    const KernelInstanceLevel level = kernel_data_fetch(instance_levels, placed.levels_offset + l);
+    if (level.dupli_offset >= 0) {
+      const int i = level.dupli_offset + 5 * int(object_instance_element(level, instance));
+      *generated = make_float3(kernel_data_fetch(instance_dupli, i),
+                               kernel_data_fetch(instance_dupli, i + 1),
+                               kernel_data_fetch(instance_dupli, i + 2));
+      *uv = make_float3(kernel_data_fetch(instance_dupli, i + 3), kernel_data_fetch(instance_dupli, i + 4), 0.0f);
+      return true;
+    }
+  }
+  return false;
 }
 #endif
 
@@ -464,6 +496,29 @@ ccl_device_inline float3 object_dupli_uv(KernelGlobals kg, const int object)
 
   const ccl_global KernelObject *kobject = &kernel_data_fetch(objects, object);
   return make_float3(kobject->dupli_uv[0], kobject->dupli_uv[1], 0.0f);
+}
+
+/* The same for a shading point: a nested object's placement has its own when the application gave them. */
+ccl_device_inline float3 object_dupli_generated(KernelGlobals kg, const ccl_private ShaderData *sd)
+{
+#ifdef __INSTANCE_NESTING__
+  float3 generated, uv;
+  if ((sd->object_flag & SD_OBJECT_NESTED) && object_instance_dupli(kg, sd->object, sd->instance, &generated, &uv)) {
+    return generated;
+  }
+#endif
+  return object_dupli_generated(kg, sd->object);
+}
+
+ccl_device_inline float3 object_dupli_uv(KernelGlobals kg, const ccl_private ShaderData *sd)
+{
+#ifdef __INSTANCE_NESTING__
+  float3 generated, uv;
+  if ((sd->object_flag & SD_OBJECT_NESTED) && object_instance_dupli(kg, sd->object, sd->instance, &generated, &uv)) {
+    return uv;
+  }
+#endif
+  return object_dupli_uv(kg, sd->object);
 }
 
 /* Volume density */

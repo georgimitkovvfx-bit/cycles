@@ -47,6 +47,12 @@ class InstanceArray {
   /* Per-element data, empty when the array does not author it; an inner array's wins over an outer one's. */
   vector<float3> colors;
   vector<InstanceAttribute> attributes;
+  /* An application's own per-copy values (Blender's random id, its instancer's generated and UV coordinates): empty
+   * when not authored; the innermost level that has them wins. Without, a placement's random id is
+   * hash(geometry name, flattened index) and its dupli coordinates the prototype's (USD Nodes plan 32 › A). */
+  vector<uint> random_ids;
+  vector<float3> dupli_generated;
+  vector<float2> dupli_uvs;
 
   size_t size() const
   {
