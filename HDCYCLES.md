@@ -86,8 +86,11 @@ Why h22 is the base, and the inventory of both delegates: USD Nodes `docs/27a_cy
 Built by hdcycles-blender's `build.sh` (its README): the Blender 5.2 and 5.3 add-ons against Blender's own
 libraries, Houdini 22 (`build.sh houdini`), Pixar's USD 26.08 (`build.sh usdview`), CUDA kernels for
 `sm_75;sm_86;sm_89;sm_120;compute_75` (CUDA 13: Turing and newer) and the OptiX kernels, built once by
-`build.sh kernels` and copied into every build. A change is done when every test passes on every build, and goes
-into `main` with `./test_all.sh --merge <branch>`:
+`build.sh kernels` and copied into every build. A change is done when its **merge gate** is green — every build and
+suite its paths reach has passed, on this machine or the other (USD Nodes plan 31, ADR 0086) — and goes into `main`
+with `./test_all.sh --merge <branch> --push`; either machine merges by itself. A suite only the other machine can run
+leaves the branch waiting for that machine's `./test_all.sh --pending` (the workstation's nightly run, the laptop's
+Houdini suites). The gates:
 
 * `make test` here: Cycles' unit tests and the delegate's render tests (`src/hydra/test/run_tests.py`: a dome's
   radiance, texture colour spaces, MaterialX, light and shadow links, implicit shapes and units, curves). GitHub's CI
