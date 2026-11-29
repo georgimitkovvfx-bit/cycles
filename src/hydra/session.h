@@ -527,6 +527,8 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
   CCL_NS::Session *session;
   bool keep_nodes;
   bool embedded = false;
+  /* SceneLock's mutex when embedded (the host holds the scene's). */
+  CCL_NS::thread_mutex embeddedMutex;
 
   std::atomic<bool> resyncMaterials = false;
   std::atomic<bool> resyncRprims = false;

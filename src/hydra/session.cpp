@@ -250,12 +250,10 @@ bool HdCyclesSession::ExclusiveSync() const
 SceneLock::SceneLock(const HdRenderParam *renderParam, const bool holdRender)
     : scene(static_cast<const HdCyclesSession *>(renderParam)->session->scene.get()),
       session(const_cast<HdCyclesSession *>(static_cast<const HdCyclesSession *>(renderParam))),
-      sceneLock(scene->mutex, std::defer_lock)
+      /* Embedded: the host's sync holds the scene's mutex while Hydra syncs here on its worker threads; they still
+       * take turns, on the session's own mutex (without one they raced, e.g. in the instancer). */
+      sceneLock(session->embedded ? session->embeddedMutex : scene->mutex)
 {
-  /* Embedded: the host's sync called us with the scene locked. */
-  if (!session->embedded) {
-    sceneLock.lock();
-  }
   /* Hydra deletes or rewrites geometry while the session thread renders (viewports), and the CPU
    * BVH reads the meshes' arrays in place (Embree's shared buffers): stop rendering until the
    * render pass resets the session. Only for geometry: holding cancels the samples in flight, and
