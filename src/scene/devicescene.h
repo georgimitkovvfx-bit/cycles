@@ -49,6 +49,9 @@ class DeviceScene {
   device_vector<KernelInstanceLevel> instance_levels;
   device_vector<Transform> instance_transforms;
   device_vector<float> instance_colors;
+  device_vector<uint> instance_random_ids;
+  device_vector<uint> instance_placement_random_ids;
+  device_vector<float> instance_dupli;
   device_vector<DecomposedTransform> instance_motion;
   device_vector<Transform> instance_inverse_transforms;
   device_vector<int> instance_bvh_roots;

@@ -151,11 +151,11 @@ ccl_device_noinline Float3Type svm_node_tex_coord_eval(KernelGlobals kg,
       break;
     }
     case NODE_TEXCO_DUPLI_GENERATED: {
-      data = Float3Type(object_dupli_generated(kg, sd->object));
+      data = Float3Type(object_dupli_generated(kg, sd));
       break;
     }
     case NODE_TEXCO_DUPLI_UV: {
-      data = Float3Type(object_dupli_uv(kg, sd->object));
+      data = Float3Type(object_dupli_uv(kg, sd));
       break;
     }
     case NODE_TEXCO_VOLUME_GENERATED: {

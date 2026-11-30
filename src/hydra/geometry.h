@@ -22,6 +22,19 @@
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
 
+/* primvars:cycles:random on an instancer: the Object Info Random value of each instance, in [0, 1) (USD Nodes plan 32
+ * › A: a host's own per-copy random, e.g. Blender's), as the object's random id. */
+inline const PXR_NS::TfToken &CyclesRandomToken()
+{
+  static const PXR_NS::TfToken token("cycles:random");
+  return token;
+}
+
+inline uint RandomId(const float random)
+{
+  return uint(double(std::min(std::max(random, 0.0f), 1.0f)) * double(0xFFFFFFFFu));
+}
+
 /* Hydra syncs only the prims of the render tags a render pass draws: the render pass hides the
  * Cycles objects of the others (a mesh that became a guide, the viewer's purpose toggles). */
 class HdCyclesRenderTagVisibility {
