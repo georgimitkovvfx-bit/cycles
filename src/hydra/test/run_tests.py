@@ -1450,13 +1450,78 @@ def test_nested_volumes(render):
         assert abs(on.mean() - off.mean()) < 0.005 * off.mean() and blocks.max() < 0.01, \
             (name, on.mean(), off.mean(), blocks.max())
 
+def test_render_products(render):
+    """--products (USD Nodes plan 33 › H2): one render, every RenderProduct of the stage's settings written to its own
+    productName (husk's frame tokens) with its own RenderVars — the beauty alone as plain RGBA, the IDs as a
+    multilayer EXR; --skip-existing skips a frame only when every product exists."""
+    import numpy as np
+    import OpenImageIO as oiio
+
+    folder = render.folder.as_posix()
+    stage = id_stage().replace("    metersPerUnit = 1\n",
+                               '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    stage += f"""
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        rel products = [</Render/beauty>, </Render/ids>]
+    }}
+    def RenderProduct "beauty"
+    {{
+        token productName = "{folder}/products_beauty.$F4.exr"
+        rel orderedVars = </Render/beauty/color>
+        def RenderVar "color"
+        {{
+            uniform string sourceName = "color"
+        }}
+    }}
+    def RenderProduct "ids"
+    {{
+        token productName = "{folder}/products_ids.<F3>.exr"
+        rel orderedVars = [</Render/ids/primId>, </Render/ids/instanceId>]
+        def RenderVar "primId"
+        {{
+            uniform token dataType = "int"
+            uniform string sourceName = "primId"
+        }}
+        def RenderVar "instanceId"
+        {{
+            uniform token dataType = "int"
+            uniform string sourceName = "instanceId"
+        }}
+    }}
+}}
+"""
+    usd = render.folder / "products.usda"
+    usd.write_text(stage)
+    command = [render.path, str(usd), "--products", "--frames", "7", "--resolution", "96x54", "--samples", "4",
+               "--camera", "/world/cam", "--device", render.device]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
+    beauty, ids = render.folder / "products_beauty.0007.exr", render.folder / "products_ids.007.exr"
+    assert beauty.is_file() and ids.is_file(), f"{result.stdout[-2000:]}\n{result.stderr[-2000:]}"
+    assert list(oiio.ImageBuf(str(beauty)).spec().channelnames) == ["R", "G", "B", "A"]
+    buffer = oiio.ImageBuf(str(ids))
+    names = list(buffer.spec().channelnames)
+    assert sorted(names) == ["ViewLayer.Instance ID.X", "ViewLayer.Prim ID.X"], names  # EXR sorts its channels
+    instance = np.asarray(buffer.get_pixels(oiio.FLOAT))[..., names.index("ViewLayer.Instance ID.X")]
+    assert round(float(instance[27, 73])) == 2 and round(float(instance[5, 50])) == -1, "the IDs, from this render"
+
+    again = subprocess.run(command + ["--skip-existing"], capture_output=True, text=True, timeout=600, check=False)
+    assert "CYCLES_USD_RENDER_SKIP frame 7" in again.stdout, again.stdout[-1000:]
+    ids.unlink()
+    third = subprocess.run(command + ["--skip-existing"], capture_output=True, text=True, timeout=600, check=False)
+    assert "CYCLES_USD_RENDER_SKIP" not in third.stdout and ids.is_file(), "a missing product renders the frame"
+
+
 TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_nested_volumes, test_instance_random_ids,
-         test_embedded_stage_renders_as_the_delegate]
+         test_embedded_stage_renders_as_the_delegate, test_render_products]
 
 
 def main() -> int:
