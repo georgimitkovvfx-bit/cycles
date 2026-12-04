@@ -14,7 +14,7 @@ HdCyclesRenderSettings::HdCyclesRenderSettings(const SdfPath &bprimId) : HdRende
 void HdCyclesRenderSettings::Finalize(HdRenderParam *renderParam)
 {
   const SceneLock lock(renderParam);
-  static_cast<HdCyclesSession *>(renderParam)->SetRenderSettingsAovs(GetId(), false, {}, {});
+  static_cast<HdCyclesSession *>(renderParam)->SetRenderSettingsAovs(GetId(), false, {}, {}, {});
   static_cast<HdCyclesSession *>(renderParam)->SetRenderSettingsMotionPass(GetId(), false, false);
 
   HdRenderSettings::Finalize(renderParam);
@@ -30,9 +30,11 @@ void HdCyclesRenderSettings::_Sync(HdSceneDelegate * /*sceneDelegate*/,
 
   std::vector<std::pair<std::string, std::string>> primvarAovs;
   std::vector<TfToken> idAovs;
+  std::map<std::string, std::pair<std::string, TfToken>> vars;
   bool motionPass = false;
   for (const RenderProduct &product : GetRenderProducts()) {
     for (const RenderProduct::RenderVar &var : product.renderVars) {
+      vars[var.varPath.GetName()] = {var.sourceName, var.sourceType};
       motionPass |= HdCyclesSession::GetPassType(TfToken(var.sourceName)) == PASS_MOTION;
       // AOVs are bound under the name of the render var prim
       const std::string primvar = HdCyclesSession::GetPrimvar(var.sourceName, var.sourceType);
@@ -51,7 +53,8 @@ void HdCyclesRenderSettings::_Sync(HdSceneDelegate * /*sceneDelegate*/,
 
   const SceneLock lock(renderParam);
   static_cast<HdCyclesSession *>(renderParam)
-      ->SetRenderSettingsAovs(GetId(), IsActive(), std::move(primvarAovs), std::move(idAovs));
+      ->SetRenderSettingsAovs(
+          GetId(), IsActive(), std::move(primvarAovs), std::move(idAovs), std::move(vars));
   static_cast<HdCyclesSession *>(renderParam)
       ->SetRenderSettingsMotionPass(GetId(), IsActive(), motionPass);
 }

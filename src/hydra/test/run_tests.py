@@ -1167,6 +1167,102 @@ def test_instance_arrays(render):
             (name, difference.mean(), (difference > 0.02).mean())
 
 
+SHADER_AOVS = (("beauty", "color4f", "color", "raw"), ("mask_rgb", "color3f", "mask", "raw"),
+               ("matte", "float", "matte", "raw"), ("tint", "color3f", "tint", "primvar"),
+               ("wear", "float", "wear", "primvar"), ("diffuse_light", "color3f", "C<RD>L", "lpe"),
+               ("unsupported", "color3f", "C<RD><RD>L", "lpe"))
+"""(RenderVar, dataType, sourceName, sourceType) of ``test_shader_aovs``."""
+
+
+def test_shader_aovs(render):
+    """What materials and geometry give besides Cycles' passes, in the file: AOV Output nodes (a colour, a value, chained
+    in one material), primvars, and the standard light path expressions as the pass that holds the same light. An
+    expression Cycles has no pass for is told and leaves the others alone."""
+    variables = "".join(f'''    def RenderVar "{name}"
+    {{
+        uniform token dataType = "{data}"
+        uniform string sourceName = "{source}"
+        uniform token sourceType = "{kind}"
+    }}
+''' for name, data, source, kind in SHADER_AOVS)
+    targets = ", ".join(f"</Render/{name}>" for name, *_rest in SHADER_AOVS)
+    stage = (HEADER % 1).replace("    metersPerUnit = 1\n",
+                                 '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    stage += f'''def Xform "world"
+{{
+    def Mesh "plane" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {{
+        point3f[] points = [(-5,-5,0),(5,-5,0),(5,5,0),(-5,5,0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0,1,2,3]
+        color3f[] primvars:tint = [(0.2, 0.4, 0.6)] (interpolation = "constant")
+        float[] primvars:wear = [0.7] (interpolation = "constant")
+        rel material:binding = </world/mat>
+    }}
+    def Material "mat"
+    {{
+        token outputs:cycles:surface.connect = </world/mat/matte.outputs:out>
+        def Shader "bsdf"
+        {{
+            uniform token info:id = "cycles_diffuse_bsdf"
+            color3f inputs:color = (0.5, 0.5, 0.5)
+            token outputs:BSDF
+        }}
+        def Shader "mask"
+        {{
+            uniform token info:id = "cycles_aov_output"
+            string inputs:name = "mask"
+            color3f inputs:color = (1, 0.25, 0)
+            token inputs:shader.connect = </world/mat/bsdf.outputs:BSDF>
+            token outputs:out
+        }}
+        def Shader "matte"
+        {{
+            uniform token info:id = "cycles_aov_output"
+            string inputs:name = "matte"
+            float inputs:value = 0.3
+            token inputs:shader.connect = </world/mat/mask.outputs:out>
+            token outputs:out
+        }}
+    }}
+    def DomeLight "sky"
+    {{
+        float inputs:intensity = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 8)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+def Scope "Render"
+{{
+{variables}    def RenderProduct "product"
+    {{
+        token productName = "shader_aovs_product.exr"
+        rel orderedVars = [{targets}]
+    }}
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        rel products = </Render/product>
+    }}
+}}
+'''
+    values = {}
+    for channel in ("mask.R", "mask.G", "matte.X", "tint.R", "tint.B", "wear.X", "diffuse_light.R"):
+        values[channel] = middle(render("shader_aovs", stage, samples=16, channel=channel))
+        assert "no Cycles pass for AOV 'C<RD><RD>L'" in render.output, render.output[-500:]
+    expected = {"mask.R": 1.0, "mask.G": 0.25, "matte.X": 0.3, "tint.R": 0.2, "tint.B": 0.6, "wear.X": 0.7,
+                "diffuse_light.R": 0.5}  # a 0.5 albedo under a white dome: direct light, albedo included
+    wrong = {channel: values[channel] for channel, value in expected.items() if abs(values[channel] - value) > 0.02}
+    assert not wrong, wrong
+
+
 def test_instance_arrays_between_frames(render):
     """What the devices keep of instance arrays between updates (acceleration structures per level, the kernel's tables,
     bounds) is what a first render makes: frame 2 after frame 1 in one session is frame 2 alone — something moving beside
@@ -1594,7 +1690,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
-         test_scattered_instanceable_assets_nest, test_nested_volumes, test_instance_random_ids,
+         test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products]
 
 

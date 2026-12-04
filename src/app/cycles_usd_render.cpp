@@ -156,9 +156,10 @@ const char *const kViewLayer = "ViewLayer";
 const char *const kIdAovs[] = {"primId", "instanceId"};
 
 struct Layer {
-  string pass;     /* Cycles pass name (the AOV name) */
-  string exr;      /* Blender's pass name */
-  string channels; /* one letter per channel */
+  string pass;        /* the AOV's name (stage_var) */
+  string exr;         /* Blender's pass name */
+  string channels;    /* one letter per channel */
+  string cycles_pass; /* the Cycles pass that holds it, when named differently */
 };
 
 /* Writes the full image when it is done: the beauty as plain RGBA, or every pass as a Blender-style multilayer EXR
@@ -325,7 +326,8 @@ class LayerOutputDriver : public OutputDriver {
     for (const Layer &layer : layers_) {
       const int count = int(layer.channels.size());
       vector<float> buffer(size_t(width) * height * count);
-      if (!tile.get_pass_pixels(layer.pass, count, buffer.data())) {
+      const string &pass = layer.cycles_pass.empty() ? layer.pass : layer.cycles_pass;
+      if (!tile.get_pass_pixels(pass, count, buffer.data())) {
         printf("CYCLES_USD_RENDER_NOTE no pixels for pass %s\n", layer.pass.c_str());
       }
       if (std::find(std::begin(kIdAovs), std::end(kIdAovs), layer.pass) != std::end(kIdAovs)) {
@@ -425,9 +427,41 @@ class MultiOutputDriver : public OutputDriver {
 };
 
 /* The stage's RenderVars' source names (USD Nodes' Render Settings / Cycles AOV names), in product order. */
-vector<string> stage_aovs(const UsdStageRefPtr &stage, const UsdRenderSettings &settings)
+/* A RenderVar as husk binds it: what Cycles has a pass for by its source name; the others (shader AOVs, primvars, light
+ * path expressions) by the render var's name, with the source in the AOV settings. */
+struct StageVar {
+  string aov;
+  string source; /* empty: `aov` is the pass */
+  TfToken type;
+  bool value; /* one channel */
+};
+
+StageVar stage_var(const UsdRenderVar &var, const SdfPath &path)
 {
-  vector<string> names;
+  std::string source;
+  if (!var.GetSourceNameAttr().Get(&source)) {
+    source = path.GetName();
+  }
+  TfToken type, data_type;
+  var.GetSourceTypeAttr().Get(&type);
+  var.GetDataTypeAttr().Get(&data_type);
+  if (type == "primvar" && source == "st") { /* Karma's UV var: Cycles' own pass */
+    return {"uv", "", TfToken(), false};
+  }
+  const bool pass = kLayers.count(source) || string_startswith(source, "lightgroup_") ||
+                    string_startswith(source, "Crypto");
+  if (pass && type != "primvar" && type != "lpe") {
+    return {source, "", TfToken(), false};
+  }
+  return {path.GetName(),
+          source,
+          type,
+          data_type == "float" || data_type == "half" || data_type == "double" || data_type == "int"};
+}
+
+vector<StageVar> stage_vars(const UsdStageRefPtr &stage, const UsdRenderSettings &settings)
+{
+  vector<StageVar> names;
   if (!settings) {
     return names;
   }
@@ -441,12 +475,12 @@ vector<string> stage_aovs(const UsdStageRefPtr &stage, const UsdRenderSettings &
     }
     for (const SdfPath &varPath : vars) {
       const UsdRenderVar var(stage->GetPrimAtPath(varPath));
-      std::string source;
-      if (var && !var.GetSourceNameAttr().Get(&source)) {
-        source = varPath.GetName();
+      if (!var) {
+        continue;
       }
-      if (var && std::find(names.begin(), names.end(), source) == names.end()) {
-        names.push_back(source);
+      StageVar found = stage_var(var, varPath);
+      if (std::none_of(names.begin(), names.end(), [&](const StageVar &known) { return known.aov == found.aov; })) {
+        names.push_back(std::move(found));
       }
     }
   }
@@ -479,12 +513,8 @@ vector<ProductSpec> stage_products(const UsdStageRefPtr &stage, const UsdRenderS
     product.GetOrderedVarsRel().GetForwardedTargets(&vars);
     for (const SdfPath &varPath : vars) {
       const UsdRenderVar var(stage->GetPrimAtPath(varPath));
-      std::string source;
-      if (var && !var.GetSourceNameAttr().Get(&source)) {
-        source = varPath.GetName();
-      }
       if (var) {
-        spec.aovs.push_back(source);
+        spec.aovs.push_back(stage_var(var, varPath).aov);
       }
     }
     found.push_back(std::move(spec));
@@ -1060,7 +1090,7 @@ int render(const Options &o)
    * Blender-style multilayer EXR; without them the beauty as plain RGBA. */
   vector<Layer> layers;
   bool multilayer = false;
-  vector<string> aovs = stage_aovs(stage, settings);
+  vector<StageVar> aovs = stage_vars(stage, settings);
   const vector<ProductSpec> products = o.products ? stage_products(stage, settings) : vector<ProductSpec>();
   if (o.products && products.empty()) {
     fail("--products: the stage's render settings have no RenderProduct with a productName");
@@ -1070,7 +1100,7 @@ int render(const Options &o)
       fail("--products writes .exr images: " + product.name);
     }
   }
-  const bool beauty_only = aovs.empty() || (aovs.size() == 1 && aovs[0] == "color");
+  const bool beauty_only = aovs.empty() || (aovs.size() == 1 && aovs[0].aov == "color");
   if (display_image && !beauty_only) {
     /* As Blender saves a PNG / JPEG: the combined pass only. */
     printf("CYCLES_USD_RENDER_NOTE the passes need an .exr image: %s gets the beauty only\n", o.image.c_str());
@@ -1082,34 +1112,53 @@ int render(const Options &o)
     layers.push_back({"combined", "Combined", "RGBA"});
   }
   else {
-    if (std::find(aovs.begin(), aovs.end(), "color") == aovs.end()) {
-      aovs.insert(aovs.begin(), "color");
+    if (std::none_of(aovs.begin(), aovs.end(), [](const StageVar &var) { return var.aov == "color"; })) {
+      aovs.insert(aovs.begin(), {"color", "", TfToken(), false});
     }
     HdRenderPassAovBindingVector bindings;
-    for (const string &aov : aovs) {
-      Layer layer{aov, "", ""};
-      if (const auto known = kLayers.find(aov); known != kLayers.end()) {
+    for (const StageVar &var : aovs) {
+      const string &aov = var.aov;
+      Layer layer{aov, "", "", ""};
+      if (const auto known = kLayers.find(aov); var.source.empty() && known != kLayers.end()) {
         layer.exr = known->second.pass;
         layer.channels = known->second.channels;
       }
-      else if (string_startswith(aov, "lightgroup_")) {
+      else if (var.source.empty() && string_startswith(aov, "lightgroup_")) {
         layer.exr = "Combined_" + aov.substr(strlen("lightgroup_"));
         layer.channels = "RGBA";
       }
-      else if (string_startswith(aov, "Crypto")) {
+      else if (var.source.empty() && string_startswith(aov, "Crypto")) {
         layer.exr = aov;
         layer.channels = "rgba"; /* Cryptomatte's convention, as Blender writes it */
       }
       else {
-        printf("CYCLES_USD_RENDER_NOTE no Cycles pass for AOV '%s'\n", aov.c_str());
-        continue;
+        /* Karma's standard light path expressions are Cycles' passes holding the same light (session.cpp); a shader AOV
+         * or primvar is black where no material or geometry has it. */
+        const PassType type = var.type == "lpe" ? HdCyclesSession::GetPassType(TfToken("lpe:" + var.source)) :
+                                                  (var.value ? PASS_AOV_VALUE : PASS_AOV_COLOR);
+        if (type == PASS_NONE || string_startswith(var.source, "ray:") || var.source == "alpha") {
+          printf("CYCLES_USD_RENDER_NOTE no Cycles pass for AOV '%s'\n", var.source.c_str());
+          continue;
+        }
+        const int components = Pass::get_info(type).num_components;
+        layer.exr = var.type == "raw" || var.type.IsEmpty() ? var.source : aov;
+        layer.channels = components == 1 ? "X" : (components == 3 ? "RGB" : "RGBA");
       }
       HdRenderPassAovBinding binding;
       binding.aovName = TfToken(aov);
+      if (!var.source.empty()) {
+        binding.aovSettings[TfToken("sourceName")] = VtValue(var.source);
+        binding.aovSettings[TfToken("sourceType")] = VtValue(var.type);
+        binding.aovSettings[TfToken("dataType")] = VtValue(TfToken(var.value ? "float" : "color3f"));
+      }
       bindings.push_back(binding);
       layers.push_back(layer);
     }
-    static_cast<HdCyclesSession *>(delegate.GetRenderParam())->SyncAovBindings(bindings);
+    HdCyclesSession *const render_param = static_cast<HdCyclesSession *>(delegate.GetRenderParam());
+    render_param->SyncAovBindings(bindings);
+    for (Layer &layer : layers) {
+      layer.cycles_pass = render_param->GetPassName(TfToken(layer.pass));
+    }
     multilayer = true;
     if (!o.image.empty() && !string_endswith(string_to_lower(o.image), ".exr")) {
       fail("the render settings ask for passes: the image must be .exr (a multilayer EXR)");

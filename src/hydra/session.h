@@ -63,6 +63,11 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
 
   void UpdateScene();
 
+  // An AOV of one channel, "value__<render var>": a host that only names its AOVs (GetDefaultAovDescriptor). A prim
+  // name: Blender makes a path of it.
+  static constexpr const char *kValueAovPrefix = "value__";
+  static bool IsValueAov(const PXR_NS::TfToken &aovName);
+
   // Cycles pass for a Hydra AOV or Cycles pass name, PASS_NONE if there is none
   static CCL_NS::PassType GetPassType(const PXR_NS::TfToken &aovName);
 
@@ -441,7 +446,8 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
   void SetRenderSettingsAovs(const PXR_NS::SdfPath &id,
                              bool active,
                              std::vector<std::pair<std::string, std::string>> &&primvarAovs,
-                             std::vector<PXR_NS::TfToken> &&idAovs);
+                             std::vector<PXR_NS::TfToken> &&idAovs,
+                             std::map<std::string, std::pair<std::string, PXR_NS::TfToken>> &&vars);
 
   // Rebuild the default surface shader with the primvar AOVs, with the scene locked: the graph
   // of the material override if given, else clay for the "clay" override, else displayColor
@@ -628,6 +634,8 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
     bool active = false;
     std::vector<std::pair<std::string, std::string>> primvarAovs;
     std::vector<PXR_NS::TfToken> idAovs;
+    // Render var -> (sourceName, sourceType)
+    std::map<std::string, std::pair<std::string, PXR_NS::TfToken>> vars;
   };
   std::map<PXR_NS::SdfPath, RenderSettingsAovs> _renderSettingsAovs;
   // Render settings prim: (active, has a motion pass)

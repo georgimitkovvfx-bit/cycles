@@ -1168,6 +1168,10 @@ HdAovDescriptor HdCyclesDelegate::GetDefaultAovDescriptor(const TfToken &name) c
     return HdAovDescriptor(HdFormatInt32, false, VtValue(-1));
   }
 
+  if (HdCyclesSession::IsValueAov(name)) {
+    return HdAovDescriptor(HdFormatFloat32, false, VtValue(0.0f));
+  }
+
   const PassType type = HdCyclesSession::GetPassType(name);
   if (type != PASS_NONE) {
     switch (Pass::get_info(type).num_components) {
