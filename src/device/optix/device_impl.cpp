@@ -1806,7 +1806,9 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     bvh_optix->as_data->free();
     bvh_optix->traversable_handle = 0;
     bvh_optix->motion_transform_data->free();
-    bvh_optix->nested_levels.clear();
+    /* What this build does not take from the last one is freed (delayed) when it ends. */
+    unordered_multimap<uint64_t, BVHOptiX::NestedLevel> previous_levels;
+    previous_levels.swap(bvh_optix->nested_levels);
 
     optixDeviceContextGetProperty(context,
                                   OPTIX_DEVICE_PROPERTY_LIMIT_MAX_INSTANCE_ID,
@@ -1920,7 +1922,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
        * transform and motion are the innermost level's). */
       if (ob->instance_root) {
         const OptixTraversableHandle nested = build_nested_levels(
-            bvh_optix, ob, handle, instance, max_num_instances, progress);
+            bvh_optix, previous_levels, ob, handle, instance, max_num_instances, progress);
         if (nested == 0) {
           return;
         }
@@ -2052,12 +2054,14 @@ static void optix_srt_from_decomposed(OptixSRTData &srt, const DecomposedTransfo
  * geometry, each element's transform times the object's own (its motion, step by step, when it moves); each outer
  * level's elements instance the IAS below. An element's instance id is its index, which the kernel weighs with the
  * level's stride (the placement, as Embree's instPrimID and Cycles' own BVH give it). */
-OptixTraversableHandle OptiXDevice::build_nested_levels(BVHOptiX *top,
-                                                        const Object *ob,
-                                                        OptixTraversableHandle geometry,
-                                                        const OptixInstance &object_instance,
-                                                        const unsigned int max_instance_id,
-                                                        Progress &progress)
+OptixTraversableHandle OptiXDevice::build_nested_levels(
+    BVHOptiX *top,
+    unordered_multimap<uint64_t, BVHOptiX::NestedLevel> &previous,
+    const Object *ob,
+    OptixTraversableHandle geometry,
+    const OptixInstance &object_instance,
+    const unsigned int max_instance_id,
+    Progress &progress)
 {
   vector<const InstanceArray *> chain;
   for (const InstanceArray *array = ob->instance_root; array;
@@ -2090,6 +2094,30 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(BVHOptiX *top,
       }
       return tfm;
     };
+
+    BVHOptiX::NestedLevel wanted;
+    wanted.child = child;
+    wanted.object_tfm = innermost ? ob->get_tfm() : transform_identity();
+    wanted.visibility_mask = object_instance.visibilityMask;
+    wanted.flags = object_instance.flags;
+    wanted.sbt_offset = innermost ? object_instance.sbtOffset : 0;
+    wanted.moving = moving;
+    const uint64_t revision = chain[level]->revision;
+    if (revision != 0 && !(own_moves && moving)) { /* its own motion steps are not in the key */
+      const auto range = previous.equal_range(revision);
+      const auto kept = std::find_if(range.first, range.second, [&](const auto &entry) {
+        const BVHOptiX::NestedLevel &had = entry.second;
+        return had.child == wanted.child && had.object_tfm == wanted.object_tfm &&
+               had.visibility_mask == wanted.visibility_mask && had.flags == wanted.flags &&
+               had.sbt_offset == wanted.sbt_offset && had.moving == wanted.moving;
+      });
+      if (kept != range.second) {
+        child = kept->second.bvh->traversable_handle;
+        top->nested_levels.emplace(revision, std::move(kept->second));
+        previous.erase(kept);
+        continue;
+      }
+    }
 
     unique_ptr<BVHOptiX> level_bvh = make_unique<BVHOptiX>(
         top->params, vector<Geometry *>(), vector<Object *>(), this);
@@ -2164,7 +2192,8 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(BVHOptiX *top,
       return 0;
     }
     child = level_bvh->traversable_handle;
-    top->nested_levels.push_back(std::move(level_bvh));
+    wanted.bvh = std::move(level_bvh);
+    top->nested_levels.emplace(revision, std::move(wanted));
   }
   return child;
 }

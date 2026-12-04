@@ -22,6 +22,7 @@
 CCL_NAMESPACE_BEGIN
 
 class DeviceScene;
+class Geometry;
 class InstanceGroup;
 class Object;
 
@@ -30,6 +31,11 @@ struct InstanceAttribute {
   ustring name;
   int width = 1;
   vector<float> values;
+
+  bool operator==(const InstanceAttribute &other) const
+  {
+    return name == other.name && width == other.width && values == other.values;
+  }
 };
 
 class InstanceArray {
@@ -65,6 +71,18 @@ class InstanceArray {
 
   /* After changing anything above: the root arrays placing it are expanded again. */
   bool modified = true;
+  /* Set by generate() when it was modified, never the same for two states of any array: what a device built from the
+   * array is kept while it stays (USD Nodes plan 34 › G). */
+  uint64_t revision = 0;
+
+  /* chain_bounds' last result for this revision, around a child with these bounds and (innermost) transform. */
+  struct Bounds {
+    uint64_t revision = 0;
+    BoundBox child = BoundBox::empty;
+    Transform object_tfm;
+    BoundBox all = BoundBox::empty;
+  };
+  mutable Bounds bounds;
 };
 
 class InstanceGroup {
@@ -151,6 +169,31 @@ class InstanceExpansion : public Procedural {
   static bool device_nests(const Scene *scene);
   static bool chain_nests(const Scene *scene, const InstanceArray *root);
   static const Object *chain_prototype(const InstanceArray *root);
+
+  /* What the kernel's instance tables were made from. An update that only moves elements or objects (an object dragged
+   * beside a forest) writes their transforms into the tables that are there: making them all again took 0.14 s for
+   * 700 000 placements. */
+  struct BuiltLevel {
+    const InstanceArray *array;
+    uint64_t revision;
+    size_t count;
+    bool keep_color;
+    bool transforms_only; /* no motion, colours, attributes or ids of its own */
+  };
+  struct BuiltObject {
+    const Object *object;
+    const Geometry *geometry;
+    int index;
+    int levels_offset;
+    bool emissive;
+    bool instance_id;
+    Transform tfm;
+    vector<BuiltLevel> levels;
+  };
+  static vector<BuiltObject> describe(const Scene *scene);
+  bool update_transforms(const vector<BuiltObject> &now, DeviceScene *dscene, const Scene *scene);
+  vector<BuiltObject> built_;
+  size_t built_num_objects_ = 0;
 
   vector<unique_ptr<InstanceArray>> arrays_;
   vector<unique_ptr<InstanceGroup>> groups_;

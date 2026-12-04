@@ -7,6 +7,7 @@
 
 #ifdef WITH_OPTIX
 
+#  include "bvh/optix.h"
 #  include "device/cuda/device_impl.h"
 #  include "device/optix/util.h"  // IWYU pragma: keep
 #  include "kernel/osl/globals.h"
@@ -15,7 +16,6 @@
 
 CCL_NAMESPACE_BEGIN
 
-class BVHOptiX;
 class Object;
 struct KernelParamsOptiX;
 
@@ -154,8 +154,10 @@ class OptiXDevice : public CUDADevice {
 
   /* A nested object's instance arrays as an IAS per level into `top`'s nested_levels (USD Nodes ADR 0082 › E5): the
    * handle of the outermost, which the TLAS instances as the object; 0 on failure. `object_instance` holds the
-   * object's visibility mask, flags and SBT offset, which its levels repeat. */
+   * object's visibility mask, flags and SBT offset, which its levels repeat. `previous`: the last build's levels, taken
+   * from where they are the same. */
   OptixTraversableHandle build_nested_levels(BVHOptiX *top,
+                                             unordered_multimap<uint64_t, BVHOptiX::NestedLevel> &previous,
                                              const Object *ob,
                                              OptixTraversableHandle geometry,
                                              const OptixInstance &object_instance,

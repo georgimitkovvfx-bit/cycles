@@ -255,20 +255,20 @@ class Renderer:
                                             + chunk(b"IDAT", zlib.compress(grey)) + chunk(b"IEND", b""))
 
     def __call__(self, name: str, usda: str, size=(48, 48), samples=32, camera_path="/world/cam", channel="",
-                 extra=()):
-        """Linear RGB pixels (rows top down) of the stage; with ``channel`` (as "Depth.Z"), that channel of the
+                 extra=(), frames="1"):
+        """Linear RGB pixels (rows top down) of the stage, of the last of ``frames`` (one session renders them all); with ``channel`` (as "Depth.Z"), that channel of the
         multilayer EXR the stage's RenderVars ask for."""
         import numpy as np
         import OpenImageIO as oiio
 
         usd = self.folder / f"{name}.usda"
         usd.write_text(usda)
-        command = [self.path, str(usd), str(self.folder / f"{name}.####.exr"), "--frames", "1",
+        command = [self.path, str(usd), str(self.folder / f"{name}.####.exr"), "--frames", frames,
                    "--resolution", f"{size[0]}x{size[1]}", "--samples", str(samples), "--camera", camera_path,
                    "--device", self.device, *extra]
         result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
         self.output = result.stdout
-        image = self.folder / f"{name}.0001.exr"
+        image = self.folder / f"{name}.{int(frames.split('-')[-1]):04d}.exr"
         if not image.is_file():
             raise AssertionError(f"{name}: no image\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
         buffer = oiio.ImageBuf(str(image))
@@ -1167,6 +1167,79 @@ def test_instance_arrays(render):
             (name, difference.mean(), (difference > 0.02).mean())
 
 
+def test_instance_arrays_between_frames(render):
+    """What the devices keep of instance arrays between updates (acceleration structures per level, the kernel's tables,
+    bounds) is what a first render makes: frame 2 after frame 1 in one session is frame 2 alone — something moving beside
+    a still forest (all of it kept), and the forest's own levels moving."""
+    mover = """    def Cube "mover"
+    {
+        double size = 1
+        double3 xformOp:translate.timeSamples = { 1: (0, 0, 1), 2: (1.5, -1, 1) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+"""
+    sun = '    def DistantLight "sun"'
+    for name, motion in (("still", False), ("moving", True)):
+        stage = nested_forest(True, motion, True, False, False, False, False).replace(sun, mover + sun, 1)
+        both = render(f"frames_{name}_both", stage, size=(96, 96), samples=16, frames="1-2")
+        alone = render(f"frames_{name}_alone", stage, size=(96, 96), samples=16, frames="2")
+        first = render(f"frames_{name}_first", stage, size=(96, 96), samples=16)
+        difference = abs(both - alone).max(axis=2)
+        assert difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005,             (name, difference.mean(), (difference > 0.02).mean())
+        assert abs(both - first).mean() > 5e-3, (name, "nothing moved")
+
+
+def test_scattered_instanceable_assets_nest(render):
+    """A point instancer's instanceable prototype: its meshes are placed by native instancers, whose list of light link
+    categories is there without any link. They are nested, not an object per placement."""
+    stage = (HEADER % 1) + """class Xform "asset"
+{
+    def Mesh "tile"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.8, -0.8, 0), (0.8, -0.8, 0), (0.8, 0.8, 0), (-0.8, 0.8, 0)]
+    }
+}
+def Xform "world"
+{
+    def PointInstancer "scatter"
+    {
+        rel prototypes = [</world/scatter/protos/tree>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(-3, 0, 0), (0, 0, 0), (3, 0, 0)]
+        def Scope "protos"
+        {
+            def Xform "tree"
+            {
+                def Xform "asset" (
+                    instanceable = true
+                    references = </asset>
+                )
+                {
+                }
+            }
+        }
+    }
+    def DomeLight "sky"
+    {
+        float inputs:intensity = 1
+    }
+    def Camera "cam"
+    {
+        float focalLength = 25
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+"""
+    image = render("scattered_assets", stage, size=(48, 48), samples=4)
+    assert "CYCLES_USD_RENDER_INSTANCES placed 1 nested 1 (3 instances)" in render.output, render.output[-500:]
+    assert image.mean() > 0.01
+
+
 def random_forest(arrays: bool, leaf_random: float) -> str:
     """Two trees of a nested point instancer seen from above, each three leaves whose material's base colour is Object
     Info › Random (Cycles nodes), under a dome; the leaves carry primvars:cycles:random (USD Nodes plan 32 › A)."""
@@ -1455,7 +1528,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_nested_volumes, test_instance_random_ids,
+         test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
+         test_scattered_instanceable_assets_nest, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate]
 
 

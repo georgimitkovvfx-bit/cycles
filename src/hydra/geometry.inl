@@ -986,10 +986,17 @@ bool HdCyclesGeometry<Base, CyclesBase>::UseInstanceArrays(HdSceneDelegate *scen
   if (!bake.object.empty() && (path == bake.object || path == bake.cage)) {
     return false;
   }
-  if (HdInstanceCategoriesSchema::GetFromParent(GetPrim(sceneDelegate, instancer->GetId()).dataSource)
-          .GetCategoriesValues())
+  /* Every native instancer has the list; only a linked instance has a category in it. */
+  if (const HdInstanceCategoriesSchema schema = HdInstanceCategoriesSchema::GetFromParent(
+          GetPrim(sceneDelegate, instancer->GetId()).dataSource))
   {
-    return false;
+    const HdVectorDataSourceHandle values = schema.GetCategoriesValues();
+    for (size_t i = 0; values && i < values->GetNumElements(); ++i) {
+      HdCategoriesSchema categories(HdContainerDataSource::Cast(values->GetElement(i)));
+      if (categories && !categories.GetIncludedCategoryNames().empty()) {
+        return false;
+      }
+    }
   }
   for (int depth = 0; instancer && depth < 16; ++depth) {
     if (instancer->HasInstanceSettings()) {
@@ -1092,14 +1099,18 @@ void HdCyclesGeometry<Base, CyclesBase>::SyncInstanceArrays(HdSceneDelegate *sce
     const std::vector<VtMatrix4dArray> steps = levels[k].first->ComputeLocalInstanceTransforms(
         levels[k].second, times, primvarsDirty ? &primvars[k] : nullptr);
     InstanceArray *const array = _arrays[k];
-    array->steps.resize(steps.size());
+    vector<vector<Transform>> placed(steps.size());
     for (size_t step = 0; step < steps.size(); ++step) {
-      array->steps[step].resize(steps[step].size());
+      placed[step].resize(steps[step].size());
       for (size_t i = 0; i < steps[step].size(); ++i) {
-        array->steps[step][i] = convert_transform(steps[step][i]);
+        placed[step][i] = convert_transform(steps[step][i]);
       }
     }
-    array->modified = true;
+    /* One level moving does not build the others again. */
+    if (placed != array->steps) {
+      array->steps = std::move(placed);
+      array->modified = true;
+    }
     if (array->size()) {
       _firstInstanceTfm = array->steps[array->steps.size() / 2][0] * _firstInstanceTfm;
     }
@@ -1160,10 +1171,16 @@ void HdCyclesGeometry<Base, CyclesBase>::SetArrayPrimvars(
   if (!ownColor) {
     _prototype->set_color(make_float3(0.8f, 0.8f, 0.8f));
   }
-  _arrays[0]->keep_object_color = ownColor;
+  if (_arrays[0]->keep_object_color != ownColor) {
+    _arrays[0]->keep_object_color = ownColor;
+    _arrays[0]->modified = true;
+  }
 
   for (size_t k = 0; k < levels.size(); ++k) {
     InstanceArray *const array = _arrays[k];
+    const vector<float3> oldColors = std::move(array->colors);
+    const vector<InstanceAttribute> oldAttributes = std::move(array->attributes);
+    const vector<uint> oldRandomIds = std::move(array->random_ids);
     array->colors.clear();
     array->attributes.clear();
     array->random_ids.clear();
@@ -1190,7 +1207,13 @@ void HdCyclesGeometry<Base, CyclesBase>::SetArrayPrimvars(
         attribute.values.assign(pv.values.begin(), pv.values.end());
       }
     }
-    array->modified = true;
+    const bool sameColors = array->colors.size() == oldColors.size() &&
+                            std::equal(oldColors.begin(), oldColors.end(), array->colors.begin(), [](auto a, auto b) {
+                              return a.x == b.x && a.y == b.y && a.z == b.z;
+                            });
+    if (!sameColors || !(array->attributes == oldAttributes) || !(array->random_ids == oldRandomIds)) {
+      array->modified = true;
+    }
   }
 }
 

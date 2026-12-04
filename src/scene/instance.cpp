@@ -18,6 +18,7 @@
 #include "util/tbb.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <unordered_set>
 
@@ -266,7 +267,11 @@ void InstanceExpansion::generate(Scene *scene, Progress & /*progress*/)
   }
 
   /* Everything is placed as it is now. */
+  static std::atomic<uint64_t> last_revision{0};
   for (const unique_ptr<InstanceArray> &array : arrays_) {
+    if (array->modified) {
+      array->revision = ++last_revision;
+    }
     array->modified = false;
     if (array->object) {
       array->object->clear_modified();
@@ -505,6 +510,16 @@ BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<Bou
     const vector<vector<Transform>> &steps = chain[level]->steps;
     const bool innermost = level == int(chain.size()) - 1;
     const size_t num_steps = std::max(steps.size(), innermost ? size_t(own_motion.size()) : size_t(1));
+    const uint64_t revision = chain[level]->revision;
+    const Transform object_tfm = innermost ? object->get_tfm() : transform_identity();
+    const bool cached = revision != 0 && !element_bounds && !(innermost && !own_motion.empty());
+    InstanceArray::Bounds &known = chain[level]->bounds;
+    if (cached && known.revision == revision && known.object_tfm == object_tfm &&
+        known.child.min == child.min && known.child.max == child.max)
+    {
+      child = known.all;
+      continue;
+    }
     BoundBox all = BoundBox::empty;
     for (size_t e = 0; e < chain[level]->size(); e++) {
       BoundBox bounds = BoundBox::empty;
@@ -521,13 +536,119 @@ BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<Bou
         (*element_bounds)[level].push_back(bounds);
       }
     }
+    if (cached) {
+      known = {revision, child, object_tfm, all};
+    }
     child = all;
   }
   return child;
 }
 
+vector<InstanceExpansion::BuiltObject> InstanceExpansion::describe(const Scene *scene)
+{
+  static const ustring instance_id("instanceId");
+  vector<BuiltObject> result;
+  for (const Object *object : scene->objects) {
+    if (!object->instance_root) {
+      continue;
+    }
+    BuiltObject &built = result.emplace_back();
+    built.object = object;
+    built.geometry = object->get_geometry();
+    built.index = object->index;
+    built.levels_offset = object->instance_levels_offset;
+    built.tfm = object->get_tfm();
+    built.emissive = false;
+    for (const Node *node : object->get_geometry()->get_used_shaders()) {
+      built.emissive |= static_cast<const Shader *>(node)->emission_sampling != EMISSION_SAMPLING_NONE;
+    }
+    built.instance_id = false;
+    for (const ParamValue &attribute : object->attributes) {
+      built.instance_id |= attribute.name() == instance_id;
+    }
+    for (const InstanceArray *array = object->instance_root; array;
+         array = array->object ? nullptr : array->group->arrays[0])
+    {
+      built.levels.push_back({array,
+                              array->revision,
+                              array->size(),
+                              array->keep_object_color,
+                              array->steps.size() == 1 && array->colors.empty() && array->attributes.empty() &&
+                                  array->random_ids.empty() && array->dupli_generated.empty() &&
+                                  array->dupli_uvs.empty() && array->placement_random_ids.empty()});
+    }
+  }
+  return result;
+}
+
+bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, DeviceScene *dscene, const Scene *scene)
+{
+  if (built_.empty() || now.size() != built_.size() || scene->objects.size() != built_num_objects_) {
+    return false;
+  }
+  size_t total = 0;
+  for (size_t i = 0; i < now.size(); i++) {
+    const BuiltObject &a = built_[i];
+    const BuiltObject &b = now[i];
+    if (a.object != b.object || a.geometry != b.geometry || a.index != b.index || a.levels_offset != b.levels_offset ||
+        a.emissive != b.emissive || a.instance_id != b.instance_id || a.levels.size() != b.levels.size())
+    {
+      return false;
+    }
+    for (size_t l = 0; l < a.levels.size(); l++) {
+      const BuiltLevel &was = a.levels[l];
+      const BuiltLevel &is = b.levels[l];
+      if (was.array != is.array || was.count != is.count || was.keep_color != is.keep_color || is.revision == 0 ||
+          (was.revision != is.revision && !(was.transforms_only && is.transforms_only)))
+      {
+        return false;
+      }
+      total += is.count;
+    }
+  }
+  if (dscene->instance_transforms.size() != std::max(total, size_t(1)) ||
+      dscene->instance_inverse_transforms.size() != std::max(total, size_t(1)))
+  {
+    return false; /* The device's data was freed. */
+  }
+
+  Transform *transforms = dscene->instance_transforms.data();
+  Transform *inverse_transforms = dscene->instance_inverse_transforms.data();
+  bool changed = false;
+  size_t offset = 0;
+  for (size_t i = 0; i < now.size(); i++) {
+    const Transform object_tfm = now[i].tfm;
+    for (size_t l = 0; l < now[i].levels.size(); l++) {
+      const BuiltLevel &level = now[i].levels[l];
+      const bool innermost = level.array->object != nullptr;
+      if (level.revision != built_[i].levels[l].revision || (innermost && !(object_tfm == built_[i].tfm))) {
+        const vector<Transform> &centre = level.array->steps[level.array->steps.size() / 2];
+        for (size_t e = 0; e < level.count; e++) {
+          transforms[offset + e] = centre[e];
+          inverse_transforms[offset + e] = transform_inverse(innermost ? centre[e] * object_tfm : centre[e]);
+        }
+        changed = true;
+      }
+      offset += level.count;
+    }
+  }
+  if (changed) {
+    dscene->instance_transforms.copy_to_device();
+    dscene->instance_inverse_transforms.copy_to_device();
+  }
+  return true;
+}
+
 void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
 {
+  InstanceExpansion *const expansion = find(scene);
+  if (expansion) {
+    vector<BuiltObject> now = describe(scene);
+    if (expansion->update_transforms(now, dscene, scene)) {
+      expansion->built_ = std::move(now);
+      return;
+    }
+  }
   const size_t num_objects = scene->objects.size();
   KernelObjectInstance *object_instance = dscene->object_instance.alloc(std::max(num_objects, size_t(1)));
   vector<KernelInstanceLevel> levels;
@@ -711,6 +832,22 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   dscene->instance_levels.copy_to_device();
   dscene->instance_transforms.copy_to_device();
   dscene->instance_colors.copy_to_device();
+  /* Kept for update_transforms: ObjectManager::device_free frees what needs a new allocation. */
+  dscene->object_instance.clear_modified();
+  dscene->instance_levels.clear_modified();
+  dscene->instance_transforms.clear_modified();
+  dscene->instance_colors.clear_modified();
+  dscene->instance_random_ids.clear_modified();
+  dscene->instance_placement_random_ids.clear_modified();
+  dscene->instance_dupli.clear_modified();
+  dscene->instance_motion.clear_modified();
+  dscene->instance_inverse_transforms.clear_modified();
+  dscene->instance_attributes.clear_modified();
+  dscene->instance_attribute_values.clear_modified();
+  if (expansion) {
+    expansion->built_ = describe(scene); /* With the offsets just set. */
+    expansion->built_num_objects_ = num_objects;
+  }
 }
 
 size_t InstanceExpansion::placements_per_element(const InstanceArray *array, const size_t depth)
