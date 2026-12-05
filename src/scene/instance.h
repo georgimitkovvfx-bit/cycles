@@ -25,6 +25,7 @@ class DeviceScene;
 class Geometry;
 class InstanceGroup;
 class Object;
+class Shader;
 
 /* Per-element values of an object attribute (an instance primvar): `width` floats (1 to 4) per element. */
 struct InstanceAttribute {
