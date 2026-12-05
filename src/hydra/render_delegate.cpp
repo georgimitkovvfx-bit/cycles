@@ -1501,7 +1501,7 @@ void HdCyclesDelegate::SetRenderSetting(const PXR_NS::TfToken &key, const PXR_NS
     const float factor = _fastGi ? _aoFactor : 0.0f;
     /* The scene's nodes only under its lock: the session thread reads them while it renders (USD Nodes plan 37 >
      * C10: an edit could be lost, a shader graph freed while it compiled). */
-    const SceneLock lock(_renderParam);
+    const SceneLock lock(_renderParam.get());
     scene->integrator->set_ao_factor(add ? 0.0f : factor);
     scene->integrator->set_ao_additive_factor(add ? factor : 0.0f);
     scene->integrator->set_ao_bounces(_fastGi ? _aoBounces : 0);
@@ -1521,7 +1521,7 @@ void HdCyclesDelegate::SetRenderSetting(const PXR_NS::TfToken &key, const PXR_NS
                                   _settingsMap.count(HdCyclesRenderSettingsTokens->aoFactor);
       const SocketType *socket = node->type->find_input(socketName);
       if (socket && !(fastGiSocket && fastGiAuthored)) {
-        const SceneLock lock(_renderParam); /* as the Fast GI sockets above */
+        const SceneLock lock(_renderParam.get()); /* as the Fast GI sockets above */
         if (value.IsEmpty() && node == scene->integrator && socketName == "max_volume_bounce") {
           scene->integrator->set_max_volume_bounce(0); /* Karma's default (ApplyKarmaDefaults) */
         }
@@ -1557,7 +1557,7 @@ void HdCyclesDelegate::SetRenderSetting(const PXR_NS::TfToken &key, const PXR_NS
   static const TfToken motionBlurSetting("cycles:integrator:motion_blur");
   if (!_settingsMap.count(motionBlurSetting)) {
     const bool open = _renderParam->HasOpenShutter();
-    const SceneLock lock(_renderParam); /* as the Fast GI sockets above */
+    const SceneLock lock(_renderParam.get()); /* as the Fast GI sockets above */
     if (scene->integrator->get_motion_blur() != open) {
       scene->integrator->set_motion_blur(open);
       ++_settingsVersion;
