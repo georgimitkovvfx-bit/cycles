@@ -86,14 +86,23 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <csignal>
 #include <unordered_map>
 #include <cstdio>
 #include <filesystem>
+#include <thread>
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
 
 namespace {
+
+/* Set by SIGINT / SIGTERM (Windows: Ctrl+C, Ctrl+Break, catch_interrupts): the frame in flight is cancelled and
+ * writes nothing (an image being written is finished: it goes to a `.partial` name and is renamed whole), then the
+ * program exits with 130. */
+std::atomic<bool> interrupted = false;
 
 /* A task that only gives the render index its render tags (as in hydra/file_reader.cpp). */
 class TagsTask : public HdTask {
@@ -308,7 +317,7 @@ class LayerOutputDriver : public OutputDriver {
 
   void write_render_tile(const Tile &tile) override
   {
-    if (!(tile.size == tile.full_size)) {
+    if (!(tile.size == tile.full_size) || interrupted) {
       return;
     }
     const int width = tile.size.x, height = tile.size.y;
@@ -419,7 +428,8 @@ class MultiOutputDriver : public OutputDriver {
 
   bool written() const
   {
-    return std::all_of(drivers_.begin(), drivers_.end(), [](const auto &d) { return d->written(); });
+    return !drivers_.empty() &&
+           std::all_of(drivers_.begin(), drivers_.end(), [](const auto &d) { return d->written(); });
   }
 
  private:
@@ -522,41 +532,80 @@ vector<ProductSpec> stage_products(const UsdStageRefPtr &stage, const UsdRenderS
   return found;
 }
 
-/* A productName with its frame: husk's tokens `$F4` / `$F` / `<F4>` / `<F>` / `%04d`. */
+/* A frame in a file name: the whole frame padded to `width` digits, and its fraction when it has one, so sub-frames
+ * get files of their own (1.25 → 0001.25; they were rounded onto one file, USD Nodes plan 37 > C12). */
+string frame_text(const double frame, const int width)
+{
+  const double rounded = std::round(frame);
+  if (std::abs(frame - rounded) < 1e-6) {
+    return string_printf("%0*lld", width, (long long)rounded);
+  }
+  const double size = std::abs(frame);
+  string fraction = string_printf("%.4f", size - std::floor(size)).substr(1); /* ".2500" */
+  while (fraction.back() == '0') {
+    fraction.pop_back();
+  }
+  return string(frame < 0.0 ? "-" : "") + string_printf("%0*lld", width, (long long)std::floor(size)) + fraction;
+}
+
+/* Digits at `name[i]` as a padding width (at most 16: a longer run is a mistake, not a reason to throw); `end` after
+ * them. */
+static int read_width(const string &name, size_t i, size_t &end)
+{
+  int width = 0;
+  for (end = i; end < name.size() && std::isdigit((unsigned char)name[end]); end++) {
+    width = std::min(width * 10 + (name[end] - '0'), 16);
+  }
+  return width;
+}
+
+/* A productName with its frame, husk's and Houdini's tokens: `$F4` / `$F` / `${F4}` / `<F4>` / `<F>` / `%04d` / `%d`
+ * the frame padded to that many digits; `$FF` / `${FF}` / `<FF>` the frame as it is (1, 1.5). */
 string expand_product_name(const string &name, const double frame)
 {
-  const int number = int(std::lround(frame));
   string result;
   for (size_t i = 0; i < name.size();) {
-    size_t width = 0;
     size_t end = i;
-    if (name.compare(i, 2, "$F") == 0) {
-      end = i + 2;
-      while (end < name.size() && std::isdigit((unsigned char)name[end])) {
-        end++;
-      }
-      width = end > i + 2 ? std::stoul(name.substr(i + 2, end - i - 2)) : 0;
+    int width = 0;
+    bool whole = true;
+    if (name.compare(i, 4, "${FF") == 0 && name.compare(i + 4, 1, "}") == 0) {
+      whole = false;
+      end = i + 5;
     }
-    else if (name.compare(i, 2, "<F") == 0 && name.find('>', i) != string::npos) {
-      const size_t close = name.find('>', i);
-      const string digits = name.substr(i + 2, close - i - 2);
-      if (std::all_of(digits.begin(), digits.end(), [](char c) { return std::isdigit((unsigned char)c); })) {
-        width = digits.empty() ? 0 : std::stoul(digits);
-        end = close + 1;
+    else if (name.compare(i, 3, "${F") == 0) {
+      size_t digits;
+      width = read_width(name, i + 3, digits);
+      if (digits < name.size() && name[digits] == '}') {
+        end = digits + 1;
       }
     }
-    else if (name.compare(i, 2, "%0") == 0) {
-      size_t d = i + 2;
-      while (d < name.size() && std::isdigit((unsigned char)name[d])) {
-        d++;
+    else if (name.compare(i, 3, "$FF") == 0) {
+      whole = false;
+      end = i + 3;
+    }
+    else if (name.compare(i, 2, "$F") == 0) {
+      width = read_width(name, i + 2, end);
+    }
+    else if (name.compare(i, 4, "<FF>") == 0) {
+      whole = false;
+      end = i + 4;
+    }
+    else if (name.compare(i, 2, "<F") == 0) {
+      size_t digits;
+      width = read_width(name, i + 2, digits);
+      if (digits < name.size() && name[digits] == '>') {
+        end = digits + 1;
       }
-      if (d < name.size() && name[d] == 'd' && d > i + 2) {
-        width = std::stoul(name.substr(i + 2, d - i - 2));
-        end = d + 1;
+    }
+    else if (name.compare(i, 1, "%") == 0) {
+      size_t digits;
+      width = name.compare(i + 1, 1, "0") == 0 ? read_width(name, i + 2, digits) : read_width(name, i + 1, digits);
+      if (digits < name.size() && name[digits] == 'd') {
+        end = digits + 1;
       }
     }
     if (end > i) {
-      result += string_printf("%0*d", int(width), number);
+      result += frame_text(frame, whole ? width : 0);
       i = end;
     }
     else {
@@ -629,8 +678,7 @@ string frame_path(const string &pattern, const double frame)
   while (end < pattern.size() && pattern[end] == '#') {
     end++;
   }
-  return pattern.substr(0, start) +
-         string_printf("%0*d", int(end - start), int(std::lround(frame))) + pattern.substr(end);
+  return pattern.substr(0, start) + frame_text(frame, int(end - start)) + pattern.substr(end);
 }
 
 /* "1-24", "1,5,9" or "12". */
@@ -653,11 +701,35 @@ vector<double> parse_frames(const string &text)
   return frames;
 }
 
-[[noreturn]] void fail(const string &message)
+/* Exit codes, fixed for farm managers (USD Nodes plan 38 > C). */
+enum ExitCode {
+  EXIT_WRITTEN = 0,     /* every requested image written */
+  EXIT_FRAME = 1,       /* a frame failed: rendered and not written, a render error */
+  EXIT_USAGE = 2,       /* the command line or the render settings ask for what cannot be done */
+  EXIT_STAGE = 3,       /* the stage cannot be read */
+  EXIT_DEVICE = 4,      /* no such device, or out of memory */
+  EXIT_INTERRUPT = 130, /* SIGINT / SIGTERM / Ctrl+Break */
+};
+
+void on_interrupt(int /*signal*/)
+{
+  interrupted = true;
+}
+
+void catch_interrupts()
+{
+  std::signal(SIGINT, on_interrupt);
+  std::signal(SIGTERM, on_interrupt);
+#ifdef SIGBREAK
+  std::signal(SIGBREAK, on_interrupt);
+#endif
+}
+
+[[noreturn]] void fail(const string &message, const ExitCode code = EXIT_FRAME)
 {
   printf("CYCLES_USD_RENDER_ERROR %s\n", message.c_str());
   fflush(stdout);
-  exit(2);
+  exit(code);
 }
 
 /* A frame whose files all exist (--skip-existing): the image, and with --products every product. */
@@ -685,16 +757,19 @@ void usage()
       "  image               .exr: linear, with the stage's passes; .png / .jpg: the beauty through Blender's colour\n"
       "                      management (--display / --view / --look / --exposure / --gamma, as Render > Color\n"
       "                      Management; --dither as Render > Output > Dither; --quality for JPEG)\n"
-      "  --products          every RenderProduct of the stage's render settings to its own productName ($F4, <F4>,\n"
-      "                      %04d the frame; relative to the working directory, as husk), with its own RenderVars;\n"
-      "                      <image> then optional (also written: every pass)\n"
+      "  --products          every RenderProduct of the stage's render settings to its own productName ($F4, ${F4},\n"
+      "                      <F4>, %%04d the frame padded, $FF the frame as it is; a sub-frame adds its fraction;\n"
+      "                      relative to the working directory, as husk), with its own RenderVars; <image> then\n"
+      "                      optional (a .png / .jpg the beauty, an .exr every pass)\n"
       "  --skip-existing     frames whose image (with --products: every product) exists are not rendered again\n"
       "                      (resumable sequences, farm retries)\n"
       "  --prepare-textures  make the .tx texture cache for the first frame and exit (before a farm render)\n"
       "  --stats             print Cycles' scene update times per frame (where the time goes)\n"
       "  --cycles-defaults   Cycles' own integrator defaults, not Blender's (bounces, filter glossy, adaptive)\n"
-      "  --shaders           print Cycles' shader nodes in USD's shader registry (Sdr) as JSON, and exit\n");
-  exit(1);
+      "  --shaders           print Cycles' shader nodes in USD's shader registry (Sdr) as JSON, and exit\n"
+      "exit codes: 0 every image written, 1 a frame failed, 2 usage, 3 the stage cannot be read, 4 no device or out\n"
+      "of memory, 130 interrupted. Progress: 'ALF_PROGRESS n%%' lines; images are written whole or not at all.\n");
+  exit(EXIT_USAGE);
 }
 
 Options parse(int argc, const char **argv)
@@ -863,11 +938,11 @@ DeviceInfo choose_device(const string &name)
                               0;
   }
   if (mask == 0 || (mask & DEVICE_MASK_CUDA && mask & DEVICE_MASK_OPTIX)) {
-    fail("unknown device " + name + " (CPU, CUDA, OPTIX, CUDA+CPU or OPTIX+CPU)");
+    fail("unknown device " + name + " (CPU, CUDA, OPTIX, CUDA+CPU or OPTIX+CPU)", EXIT_USAGE);
   }
   const vector<DeviceInfo> devices = Device::available_devices(mask);
   if (devices.empty()) {
-    fail("no " + name + " device");
+    fail("no " + name + " device", EXIT_DEVICE);
   }
   return devices.size() == 1 ? devices.front() : Device::get_multi_device(devices, 0, true);
 }
@@ -890,7 +965,7 @@ SdfPath choose_camera(const UsdStageRefPtr &stage, const UsdRenderSettings &sett
       return prim.GetPath();
     }
   }
-  fail("no camera in the stage");
+  fail("no camera in the stage", EXIT_USAGE);
 }
 
 /* The executable sits in <plugin>/bin: Cycles' resources (kernels) in <plugin>/hdCycles/resources, USD's plugins in
@@ -955,13 +1030,13 @@ int render(const Options &o)
   DisplayImage display = o.display;
   if (display_image) {
     if (const string problem = display.prepare(); !problem.empty()) {
-      fail(problem);
+      fail(problem, EXIT_USAGE);
     }
   }
 
   const UsdStageRefPtr stage = UsdStage::Open(o.usd);
   if (!stage) {
-    fail("cannot open " + o.usd);
+    fail("cannot open " + o.usd, EXIT_STAGE);
   }
   const UsdRenderSettings settings = UsdRenderSettings::GetStageRenderSettings(stage);
   vector<double> frames = o.frames;
@@ -974,6 +1049,10 @@ int render(const Options &o)
   session_params.device = choose_device(o.device);
   session_params.threads = o.threads;
   session_params.samples = o.samples > 0 ? o.samples : 64;
+  /* The whole frame in one buffer, as cycles_standalone: tiling (frames above 2048²) writes the tiles to disk for a
+   * full-buffer callback this app does not have, and the frame was rendered, then not written (USD Nodes plan 37 >
+   * A4: 4K failed). */
+  session_params.use_auto_tile = false;
   SceneParams scene_params;
   /* Textures: tiled, mipmapped .tx files load only the tiles and mip levels the render needs. "auto" (default) makes
    * missing ones once, into a cache folder (not next to the textures); the stage's cycles:texture_cache and
@@ -996,7 +1075,7 @@ int render(const Options &o)
                                                      "auto";
   }
   if (texture_cache != "off" && texture_cache != "on" && texture_cache != "auto") {
-    fail("--texture-cache must be off, on or auto");
+    fail("--texture-cache must be off, on or auto", EXIT_USAGE);
   }
   scene_params.use_texture_cache = texture_cache != "off";
   scene_params.auto_texture_cache = texture_cache == "auto";
@@ -1027,7 +1106,7 @@ int render(const Options &o)
    * warns that cycles:shading_system applies to a new render). OSL runs on the CPU. */
   if (VtValue::Cast<bool>(stage_setting("cycles:shading_system")).GetWithDefault(false)) {
     if (session_params.device.type != DEVICE_CPU) {
-      fail("cycles:shading_system (OSL) needs --device CPU");
+      fail("cycles:shading_system (OSL) needs --device CPU", EXIT_USAGE);
     }
     scene_params.shadingsystem = SHADINGSYSTEM_OSL;
   }
@@ -1093,19 +1172,21 @@ int render(const Options &o)
   vector<StageVar> aovs = stage_vars(stage, settings);
   const vector<ProductSpec> products = o.products ? stage_products(stage, settings) : vector<ProductSpec>();
   if (o.products && products.empty()) {
-    fail("--products: the stage's render settings have no RenderProduct with a productName");
+    fail("--products: the stage's render settings have no RenderProduct with a productName", EXIT_USAGE);
   }
   for (const ProductSpec &product : products) {
     if (!string_endswith(string_to_lower(product.name), ".exr")) {
-      fail("--products writes .exr images: " + product.name);
+      fail("--products writes .exr images: " + product.name, EXIT_USAGE);
     }
   }
   const bool beauty_only = aovs.empty() || (aovs.size() == 1 && aovs[0].aov == "color");
-  if (display_image && !beauty_only) {
-    /* As Blender saves a PNG / JPEG: the combined pass only. */
+  /* A PNG / JPEG image is the beauty only, as Blender saves one; the passes are still rendered when products write
+   * them (USD Nodes plan 37 > C4: they lost every AOV). */
+  const bool passes = !beauty_only && (!display_image || !products.empty());
+  if (display_image && !beauty_only && products.empty()) {
     printf("CYCLES_USD_RENDER_NOTE the passes need an .exr image: %s gets the beauty only\n", o.image.c_str());
   }
-  if (beauty_only || display_image) {
+  if (!passes) {
     Pass *pass = scene->create_node<Pass>();
     pass->set_name(ustring("combined"));
     pass->set_type(PASS_COMBINED);
@@ -1160,8 +1241,8 @@ int render(const Options &o)
       layer.cycles_pass = render_param->GetPassName(TfToken(layer.pass));
     }
     multilayer = true;
-    if (!o.image.empty() && !string_endswith(string_to_lower(o.image), ".exr")) {
-      fail("the render settings ask for passes: the image must be .exr (a multilayer EXR)");
+    if (!o.image.empty() && !display_image && !string_endswith(string_to_lower(o.image), ".exr")) {
+      fail("the render settings ask for passes: the image must be .exr (a multilayer EXR)", EXIT_USAGE);
     }
   }
   /* Motion blur follows the render settings (UsdRender's disableMotionBlur) and the camera's shutter. */
@@ -1304,7 +1385,31 @@ int render(const Options &o)
     }
   }
 
-  for (const double frame : frames) {
+  /* Ctrl+C / a farm manager's stop: the frame in flight is cancelled through the session's own checks. Progress for
+   * farm managers: ALF_PROGRESS of the whole job (Tractor's and Deadline's husk handlers read it), each percent once. */
+  catch_interrupts();
+  Progress &progress = session->progress;
+  progress.set_cancel_callback([&progress] {
+    if (interrupted) {
+      progress.set_cancel("interrupted");
+    }
+  });
+  std::atomic<size_t> frame_index = 0;
+  int shown_percent = -1; /* by one thread at a time: the reporter while a frame renders, else this one */
+  const auto report_progress = [&](const double frame_done) {
+    const int percent = int(100.0 * (double(frame_index) + std::clamp(frame_done, 0.0, 1.0)) / frames.size());
+    if (percent > shown_percent) {
+      shown_percent = percent;
+      printf("ALF_PROGRESS %d%%\n", percent);
+      fflush(stdout);
+    }
+  };
+
+  for (const double &frame : frames) {
+    frame_index = &frame - frames.data();
+    if (interrupted) {
+      fail("interrupted before frame " + frame_text(frame, 0), EXIT_INTERRUPT);
+    }
     const double frame_started = time_dt();
     if (o.skip_existing && !o.prepare_textures && frame_written(o, products, frame)) {
       printf("CYCLES_USD_RENDER_SKIP frame %g (%s exists)\n",
@@ -1328,7 +1433,7 @@ int render(const Options &o)
     const HdCyclesCamera *camera = dynamic_cast<const HdCyclesCamera *>(
         render_index->GetSprim(HdPrimTypeTokens->camera, camera_path));
     if (!camera) {
-      fail("no camera " + camera_path.GetString());
+      fail("no camera " + camera_path.GetString(), EXIT_USAGE);
     }
     scene->camera->set_full_width(width);
     scene->camera->set_full_height(height);
@@ -1372,9 +1477,16 @@ int render(const Options &o)
     const string image = o.image.empty() ? "" : frame_path(o.image, frame);
     vector<string> written_files;
     vector<unique_ptr<LayerOutputDriver>> drivers;
-    if (!image.empty()) {
+    if (!image.empty() && display_image) {
+      /* The beauty alone, whatever else the products write. */
+      const auto beauty = std::find_if(
+          layers.begin(), layers.end(), [](const Layer &layer) { return layer.exr == "Combined"; });
       drivers.push_back(make_unique<LayerOutputDriver>(
-          image, layers, multilayer, meta, display_image ? &display : nullptr));
+          image, vector<Layer>{beauty != layers.end() ? *beauty : layers.front()}, false, meta, &display));
+      written_files.push_back(image);
+    }
+    else if (!image.empty()) {
+      drivers.push_back(make_unique<LayerOutputDriver>(image, layers, multilayer, meta, nullptr));
       written_files.push_back(image);
     }
     /* --products (USD Nodes plan 33 > H2): each product its own file, with its own RenderVars, from this render. */
@@ -1389,8 +1501,14 @@ int render(const Options &o)
         }
       }
       if (product_layers.empty()) {
-        printf("CYCLES_USD_RENDER_NOTE product %s has no pass this render has\n", product.name.c_str());
-        continue;
+        /* A product left out would leave the frame "written" without its file (USD Nodes plan 37 > C5). */
+        string vars;
+        for (const string &aov : product.aovs) {
+          vars += (vars.empty() ? "" : ", ") + aov;
+        }
+        fail("product " + product.name + " has no pass this render has (its RenderVars: " +
+             (vars.empty() ? string("none") : vars) + ")",
+             EXIT_USAGE);
       }
       const bool beauty_only = product_layers.size() == 1 && product_layers[0].exr == "Combined";
       const string path = expand_product_name(product.name, frame);
@@ -1404,11 +1522,32 @@ int render(const Options &o)
       scene->enable_update_stats();
     }
     session->reset(session_params, buffer_params);
+    /* A background session calls no progress callback: the share of the frame is read twice a second meanwhile. */
+    std::atomic<bool> rendering = true;
+    std::thread reporter([&] {
+      while (rendering) {
+        report_progress(progress.get_progress());
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      }
+    });
     session->start();
     session->wait();
+    rendering = false;
+    reporter.join();
     if (o.stats && scene->update_stats) {
       printf("CYCLES_USD_RENDER_STATS frame %g\n%s\n", frame, scene->update_stats->full_report().c_str());
       scene->update_stats->clear();
+    }
+    /* Why a frame has no image says more than that it has none: the interruption, then a cancel or an error. */
+    if (interrupted) {
+      fail("interrupted in frame " + frame_text(frame, 0), EXIT_INTERRUPT);
+    }
+    if (session->progress.get_cancel()) {
+      fail("render cancelled: " + session->progress.get_cancel_message());
+    }
+    if (!session->progress.get_error_message().empty()) {
+      const string error = session->progress.get_error_message();
+      fail(error, string_to_lower(error).find("out of memory") != string::npos ? EXIT_DEVICE : EXIT_FRAME);
     }
     if (!writer->written()) {
       string files;
@@ -1416,12 +1555,6 @@ int render(const Options &o)
         files += (files.empty() ? "" : ", ") + file;
       }
       fail("an image was not written: " + files);
-    }
-    if (session->progress.get_cancel()) {
-      fail("render cancelled: " + session->progress.get_cancel_message());
-    }
-    if (!session->progress.get_error_message().empty()) {
-      fail(session->progress.get_error_message());
     }
     printf("CYCLES_USD_RENDER_TIME frame %g %.3f %.3f %ld\n",
            frame,
@@ -1442,6 +1575,8 @@ int render(const Options &o)
     for (const string &file : written_files) {
       printf("CYCLES_USD_RENDER_OK %s\n", file.c_str());
     }
+    /* A written frame is its whole share: Cycles' own progress stops short of it (the last samples, the write). */
+    report_progress(1.0);
     fflush(stdout);
   }
   /* Destroyed in reverse order: the render index (its prims leave the scene), the delegate, then the session. */
