@@ -1911,7 +1911,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
          test_more_placements_than_cycles_can_index_fail, test_embedded_stage_renders_as_the_delegate,
-         test_render_products, test_cycles_usd_render_for_a_farm]
+         test_render_products, test_cycles_usd_render_for_a_farm, test_primvars_named_as_passes_and_karma_ray_values,
+         test_render_vars_of_one_name]
 def products_stage(folder: str, products: dict[str, list[str]]) -> str:
     """``id_stage`` with a RenderProduct per (productName, its RenderVars' source names)."""
     stage = id_stage().replace("    metersPerUnit = 1\n",
