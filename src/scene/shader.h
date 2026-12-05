@@ -131,6 +131,9 @@ class Shader : public Node {
   float3 emission_estimate;
   EmissionSampling emission_sampling;
   bool emission_is_constant;
+  /* The last estimate turned emission on or off: nested placements' emitters are placed again (USD Nodes plan 37 >
+   * A3, InstanceExpansion::tag_emission_changed). */
+  bool emission_changed = false;
 
   /* requested mesh attributes */
   AttributeRequestSet attributes;

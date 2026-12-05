@@ -240,6 +240,7 @@ static float3 output_estimate_emission(ShaderOutput *output, bool &is_constant)
 
 void Shader::estimate_emission()
 {
+  const bool was_emissive = emission_sampling != EMISSION_SAMPLING_NONE;
   /* If the shader has AOVs, they need to be evaluated, so we can't skip the shader. */
   emission_is_constant = true;
 
@@ -280,6 +281,7 @@ void Shader::estimate_emission()
   else {
     emission_sampling = emission_sampling_method;
   }
+  emission_changed |= was_emissive != (emission_sampling != EMISSION_SAMPLING_NONE);
 }
 
 void Shader::set_graph(unique_ptr<ShaderGraph> &&graph_)

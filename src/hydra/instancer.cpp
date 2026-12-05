@@ -38,8 +38,11 @@ void HdCyclesInstancer::Sync(HdSceneDelegate *sceneDelegate,
 {
   _UpdateInstancer(sceneDelegate, dirtyBits);
 
-  /* Sampled again for the prototypes, the transform or the instance transforms changed. */
-  _samples.clear();
+  /* Sampled again for the prototypes: the transform or the instance transforms changed. Hydra may
+   * call this again for an instancer another prototype has just synced (clean bits). */
+  if (*dirtyBits != HdChangeTracker::Clean) {
+    _samplesStale = true;
+  }
 
   if (HdChangeTracker::IsAnyPrimvarDirty(*dirtyBits, GetId())) {
     SyncPrimvars();
@@ -57,9 +60,10 @@ const std::vector<HdCyclesInstancer::Sample> &HdCyclesInstancer::GetSamples(
   {
     fps = fpsDs->GetTypedValue(0.0f);
   }
-  if (!_samples.empty() && times == _sampleTimes && fps == _sampleFps) {
+  if (!_samplesStale && !_samples.empty() && times == _sampleTimes && fps == _sampleFps) {
     return _samples;
   }
+  _samplesStale = false;
   _sampleTimes = times;
   _sampleFps = fps;
   _samples.clear();

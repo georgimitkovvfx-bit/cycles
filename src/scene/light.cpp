@@ -846,8 +846,13 @@ static void light_tree_leaf_emitters_copy_and_flatten(LightTreeFlatten &flatten,
       kemitter.object_id = OBJECT_NONE;
       kemitter.instance = emitter.instance;
       if (emitter.instance >= 0) {
+        /* The object manager placed the emitters (InstanceExpansion::device_update), which an emission turned on
+         * by a shader edit tags (tag_emission_changed): never written before the array. */
         const Object *object = flatten.scene->objects[emitter.object_id];
-        flatten.instance_light_array[object->instance_light_offset + emitter.instance] = emitter_index;
+        assert(object->instance_light_offset >= 0);
+        if (object->instance_light_offset >= 0) {
+          flatten.instance_light_array[object->instance_light_offset + emitter.instance] = emitter_index;
+        }
       }
       else {
         flatten.light_array[emitter.object_id] = emitter_index;

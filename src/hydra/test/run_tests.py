@@ -1285,6 +1285,72 @@ def test_instance_arrays_between_frames(render):
         assert abs(both - first).mean() > 5e-3, (name, "nothing moved")
 
 
+def test_nested_placements_turned_emissive_between_frames(render):
+    """USD Nodes plan 37 › A3: the leaves' material turns emissive on frame 2. Their emitters (one per placement) are
+    placed by the object manager, which a shader edit did not start: the light tree wrote them before its array (heap
+    corruption) and the kernel looked them up at offset -1. Frame 2 after frame 1 in one session is frame 2 alone."""
+    plain = 'color3f inputs:diffuseColor = (0.1, 0.9, 0.2)'
+    glow = plain + '\n            color3f inputs:emissiveColor.timeSamples = { 1: (0, 0, 0), 2: (0.5, 2, 0.5) }'
+    stage = nested_forest(True, False, False, False, False, False, False)
+    assert plain in stage
+    stage = stage.replace(plain, glow, 1)
+    both = render("glow_on_both", stage, size=(96, 96), samples=16, frames="1-2")
+    alone = render("glow_on_alone", stage, size=(96, 96), samples=16, frames="2")
+    first = render("glow_on_first", stage, size=(96, 96), samples=16)
+    assert both.mean() > 1.2 * first.mean(), ("the leaves glow on frame 2", both.mean(), first.mean())
+    assert abs(both.mean() - alone.mean()) < 0.02 * alone.mean(), (both.mean(), alone.mean())
+
+
+def test_many_prototypes_of_a_moving_instancer_between_frames(render):
+    """USD Nodes plan 37 › C1: an instancer of many prototypes moves every frame. Its prototypes sync in parallel; the
+    instancer's samples were cleared by a second sync of the instancer while another prototype read them under the
+    scene lock (freed arrays; the AddressSanitizer build finds it). Frame 3 after frames 1-2 is frame 3 alone."""
+    count = 12
+    protos = "\n".join(f'''            def Cube "p{i}"
+            {{
+                double size = 0.6
+                color3f[] primvars:displayColor = [({(i % 3) / 2}, {(i % 4) / 3}, 0.5)]
+            }}''' for i in range(count))
+    targets = ", ".join(f"</world/scatter/protos/p{i}>" for i in range(count))
+    points = [(x - 3.5, y - 3.5, 0) for x in range(8) for y in range(8)]
+    still = "[" + ", ".join(f"({x}, {y}, {z})" for x, y, z in points) + "]"
+    stage = (HEADER % 1).replace("    metersPerUnit = 1\n", "    metersPerUnit = 1\n    startTimeCode = 1\n"
+                                 "    endTimeCode = 3\n", 1) + f'''def Xform "world"
+{{
+    def PointInstancer "scatter"
+    {{
+        rel prototypes = [{targets}]
+        int[] protoIndices = [{", ".join(str(i % count) for i in range(len(points)))}]
+        point3f[] positions = {still}
+        double3 xformOp:translate.timeSamples = {{ 1: (0, 0, 0), 2: (0.5, 0, 0), 3: (1, 0.5, 0) }}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        def Scope "protos"
+        {{
+{protos}
+        }}
+    }}
+    def DistantLight "sun"
+    {{
+        float inputs:intensity = 3
+        bool inputs:normalize = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 14)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+'''
+    every = render("prototypes_every", stage, size=(64, 64), samples=4, frames="1-3")
+    alone = render("prototypes_alone", stage, size=(64, 64), samples=4, frames="3")
+    difference = abs(every - alone).max(axis=2)
+    assert every.mean() > 0.01 and difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
+        (every.mean(), difference.mean(), (difference > 0.02).mean())
+
+
 def test_scattered_instanceable_assets_nest(render):
     """A point instancer's instanceable prototype: its meshes are placed by native instancers, whose list of light link
     categories is there without any link. They are nested, not an object per placement."""

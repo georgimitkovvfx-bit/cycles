@@ -15,6 +15,7 @@
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/instancer.h>
 
+#include <atomic>
 #include <vector>
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
@@ -73,12 +74,16 @@ class HdCyclesInstancer final : public PXR_NS::HdInstancer {
   void SyncPrimvars();
 
   /* Samples at the motion times when anything moves over the shutter, else at the current
-   * frame. Sampled when first needed after a sync, or for other motion times or frame rate. */
+   * frame. Sampled when first needed after a sync, or for other motion times or frame rate.
+   * Called by prototypes under the scene lock, which is what guards `_samples`: Sync, under the
+   * instancer's own mutex, only marks them stale (USD Nodes plan 37 > C1: it cleared them while
+   * another prototype read them). */
   const std::vector<Sample> &GetSamples(const std::vector<float> &times);
 
   std::vector<float> _sampleTimes;
   double _sampleFps = 0.0;
   std::vector<Sample> _samples;
+  std::atomic<bool> _samplesStale = true;
   std::vector<Primvar> _primvars;
 };
 

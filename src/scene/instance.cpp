@@ -639,6 +639,25 @@ bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, Device
   return true;
 }
 
+void InstanceExpansion::tag_emission_changed(Scene *scene, Shader *shader)
+{
+  if (!shader->emission_changed) {
+    return;
+  }
+  shader->emission_changed = false;
+  for (const Object *object : scene->objects) {
+    if (object->instance_root == nullptr || object->get_geometry() == nullptr) {
+      continue;
+    }
+    for (const Node *node : object->get_geometry()->get_used_shaders()) {
+      if (node == shader) {
+        scene->object_manager->tag_update(scene, ObjectManager::OBJECT_MODIFIED);
+        return;
+      }
+    }
+  }
+}
+
 void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
 {
   InstanceExpansion *const expansion = find(scene);
@@ -693,7 +712,13 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
         }
         object->instance_attribute_refs.push_back({attribute.name, int(attributes.size()), attribute.width});
         attributes.push_back({level, attribute.width, int(attribute_values.size()), 0});
-        attribute_values.insert(attribute_values.end(), attribute.values.begin(), attribute.values.end());
+        /* The kernel reads `width` values at each element's index: exactly that many per element, a host's short
+         * array padded with 0 (as an expanded copy without the value reads), never read past its end (USD Nodes
+         * plan 37 > D8). */
+        const size_t count = size_t(attribute.width) * chain[level]->size();
+        const size_t given = std::min(count, attribute.values.size());
+        attribute_values.insert(attribute_values.end(), attribute.values.begin(), attribute.values.begin() + given);
+        attribute_values.resize(attribute_values.size() + (count - given), 0.0f);
       }
     }
     for (const ParamValue &attribute : object->attributes) {
