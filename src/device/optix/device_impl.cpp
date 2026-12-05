@@ -11,6 +11,8 @@
 #  include "bvh/bvh.h"
 #  include "bvh/optix.h"
 
+#  include <atomic>
+
 #  include "scene/hair.h"
 #  include "scene/instance.h"
 #  include "scene/mesh.h"
@@ -1433,6 +1435,9 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
                                use_fast_trace_bvh ? &compacted_size_prop : nullptr,
                                use_fast_trace_bvh ? 1 : 0));
   bvh->traversable_handle = static_cast<uint64_t>(out_handle);
+  /* USDNODES: a refit keeps the handle; the generation tells the nested levels it changed (plan 37 > D2). */
+  static std::atomic<uint64_t> last_generation{0};
+  bvh->generation = ++last_generation;
 
   /* Wait for all operations to finish. */
   cuda_assert(cuStreamSynchronize(nullptr));
@@ -2097,6 +2102,8 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
 
     BVHOptiX::NestedLevel wanted;
     wanted.child = child;
+    wanted.child_generation = innermost ? static_cast<const BVHOptiX *>(ob->get_geometry()->bvh.get())->generation :
+                                          0;
     wanted.object_tfm = innermost ? ob->get_tfm() : transform_identity();
     wanted.visibility_mask = object_instance.visibilityMask;
     wanted.flags = object_instance.flags;
@@ -2107,7 +2114,8 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
       const auto range = previous.equal_range(revision);
       const auto kept = std::find_if(range.first, range.second, [&](const auto &entry) {
         const BVHOptiX::NestedLevel &had = entry.second;
-        return had.child == wanted.child && had.object_tfm == wanted.object_tfm &&
+        return had.child == wanted.child && had.child_generation == wanted.child_generation &&
+               had.object_tfm == wanted.object_tfm &&
                had.visibility_mask == wanted.visibility_mask && had.flags == wanted.flags &&
                had.sbt_offset == wanted.sbt_offset && had.moving == wanted.moving;
       });

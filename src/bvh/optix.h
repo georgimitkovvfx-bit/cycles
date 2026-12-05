@@ -23,6 +23,9 @@ class BVHOptiX : public BVH {
  public:
   Device *device;
   uint64_t traversable_handle;
+  /* Unique per build and refit of any BVHOptiX: a refit keeps the handle, and a level kept by the handle alone was
+   * traced in the child's old bounds (USD Nodes plan 37 > D2). */
+  uint64_t generation = 0;
   unique_ptr<device_only_memory<char>> as_data;
   unique_ptr<device_only_memory<char>> motion_transform_data;
   /* The TLAS's nested objects (USD Nodes ADR 0082 › E5): an IAS per instance array level, with its elements' motion
@@ -30,6 +33,7 @@ class BVHOptiX : public BVH {
    * of the TLAS takes those it would build the same: an edit elsewhere does not build a forest's again. */
   struct NestedLevel {
     uint64_t child;
+    uint64_t child_generation; /* the innermost level's: its prototype's BLAS build */
     Transform object_tfm;
     uint visibility_mask, flags, sbt_offset;
     bool moving;

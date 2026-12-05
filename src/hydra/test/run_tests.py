@@ -1378,6 +1378,20 @@ def test_instance_arrays_between_frames(render):
         assert abs(both - first).mean() > 5e-3, (name, "nothing moved")
 
 
+def test_a_deforming_prototype_under_still_instancers_between_frames(render):
+    """USD Nodes plan 37 › D2: OptiX keeps a nested level whose array did not change, keyed by its child's handle,
+    which a refit of the prototype's BVH keeps: the fluttering leaf of frame 2 was traced inside frame 1's bounds
+    (clipped). Frame 2 after frame 1 is frame 2 alone."""
+    stage = nested_forest(True, False, True, True, False, False, False)
+    both = render("flutter_still_both", stage, size=(96, 96), samples=16, frames="1-2")
+    alone = render("flutter_still_alone", stage, size=(96, 96), samples=16, frames="2")
+    first = render("flutter_still_first", stage, size=(96, 96), samples=16)
+    difference = abs(both - alone).max(axis=2)
+    assert abs(both - first).mean() > 1e-3, "the leaves deform"
+    assert difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
+        (difference.mean(), (difference > 0.02).mean())
+
+
 def test_instance_arrays_of_curves(render):
     """USD Nodes plan 37 › D5: the kernel's features came from the scene's objects before the instance arrays placed
     any: a point instancer of curves alone rendered without curves where the features pick the kernels (OptiX).
@@ -2079,7 +2093,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_many_prototypes_of_a_moving_instancer_between_frames,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
          test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking,
-         test_instance_arrays_of_curves]
+         test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames]
 
 
 def main() -> int:
