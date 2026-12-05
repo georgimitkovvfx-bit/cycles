@@ -1155,7 +1155,9 @@ int render(const Options &o)
       layers.push_back(layer);
     }
     HdCyclesSession *const render_param = static_cast<HdCyclesSession *>(delegate.GetRenderParam());
-    render_param->SyncAovBindings(bindings);
+    if (render_param->SyncAovBindings(bindings)) {
+      render_param->UpdateDefaultSurface(); /* it writes the ID and primvar AOVs too */
+    }
     for (Layer &layer : layers) {
       layer.cycles_pass = render_param->GetPassName(TfToken(layer.pass));
     }

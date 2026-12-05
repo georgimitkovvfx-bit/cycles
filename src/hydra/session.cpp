@@ -1307,15 +1307,21 @@ void HdCyclesSession::UpdateDefaultSurface()
 
 void HdCyclesSession::UpdateDefaultSurface(unique_ptr<ShaderGraph> graph)
 {
-  if (!_ownCyclesSession) {
-    return;  // The application owns the scene and its default shaders
+  if (embedded) {
+    return;  // The host's own default surface (Blender's)
   }
 
   Scene *const scene = session->scene.get();
   if (!graph) {
     graph = make_unique<ShaderGraph>();
+    if (!_ownCyclesSession) {
+      /* An application's session (cycles_usd_render) keeps Cycles' own default surface, with the ID and primvar
+       * AOVs added: geometry without a material had none (-1 / black, USD Nodes plan 37 > C3). */
+      PrincipledBsdfNode *bsdfNode = graph->create_node<PrincipledBsdfNode>();
+      graph->connect(bsdfNode->output("BSDF"), graph->output()->input("Surface"));
+    }
     /* The clay material override is the gray Diffuse BSDF, like in HdCyclesMaterial::Sync. */
-    if (GetMaterialOverride() == "clay") {
+    else if (GetMaterialOverride() == "clay") {
       DiffuseBsdfNode *diffuseNode = graph->create_node<DiffuseBsdfNode>();
       graph->connect(diffuseNode->output("BSDF"), graph->output()->input("Surface"));
     }

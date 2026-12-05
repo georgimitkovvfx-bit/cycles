@@ -977,6 +977,10 @@ def test_id_aovs(render):
     prim = ids("ids_prim", "Prim ID.X")
     assert prim["left"] == prim["middle"] == prim["right"] >= 0 and prim["single"] >= 0, prim
     assert prim["single"] != prim["left"] and prim["background"] == -1, prim
+    # USD Nodes plan 37 › C3: geometry without a material (the default surface) has its ID too
+    unbound = id_stage(("primId", "instanceId")).replace("rel material:binding = </world/plain>", "", 1)
+    pixels = render("ids_unbound", unbound, size=size, samples=8, channel="Prim ID.X")
+    assert round(float(pixels[points["single"]])) >= 0, float(pixels[points["single"]])
 
     glow = render("ids_shader", id_stage(), size=size, samples=8)
     values = [float(glow[r, c].mean()) for r, c in (points["left"], points["middle"], points["right"])]
