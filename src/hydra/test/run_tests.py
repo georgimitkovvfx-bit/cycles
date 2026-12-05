@@ -17,6 +17,7 @@ Needs OpenImageIO's and numpy's Python modules: those of the precompiled librari
 
 import argparse
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -1684,6 +1685,93 @@ def Scope "Render"
     assert "CYCLES_USD_RENDER_SKIP" not in third.stdout and ids.is_file(), "a missing product renders the frame"
 
 
+def products_stage(folder: str, products: dict[str, list[str]]) -> str:
+    """``id_stage`` with a RenderProduct per (productName, its RenderVars' source names)."""
+    stage = id_stage().replace("    metersPerUnit = 1\n",
+                               '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    prims, targets = "", []
+    for index, (name, sources) in enumerate(products.items()):
+        targets.append(f"</Render/p{index}>")
+        variables = "".join(f'''        def RenderVar "{source}"
+        {{
+            uniform string sourceName = "{source}"
+        }}
+''' for source in sources)
+        ordered = ", ".join(f"</Render/p{index}/{source}>" for source in sources)
+        prims += f'''    def RenderProduct "p{index}"
+    {{
+        token productName = "{folder}/{name}"
+        rel orderedVars = [{ordered}]
+{variables}    }}
+'''
+    return stage + f'''
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        rel products = [{", ".join(targets)}]
+    }}
+{prims}}}
+'''
+
+
+def test_cycles_usd_render_for_a_farm(render):
+    """What a farm manager relies on (USD Nodes plan 37 › A4, C4, C5, C12; plan 38 › C): a frame above 2048² is
+    written (tiling lost it); products keep their passes beside a PNG image; a product that can have nothing fails
+    instead of exiting 0 over no file; husk's and Houdini's frame tokens, sub-frames in files of their own; fixed exit
+    codes (2 usage, 3 an unreadable stage); ALF_PROGRESS lines; SIGTERM ends with 130 and no image."""
+    import OpenImageIO as oiio
+
+    folder = render.folder.as_posix()
+
+    def run(stage: str, *extra, name="farm", frames="2", resolution="48x32", samples="2"):
+        usd = render.folder / f"{name}.usda"
+        usd.write_text(stage)
+        command = [render.path, str(usd), *extra, "--frames", frames, "--resolution", resolution, "--samples",
+                   samples, "--camera", "/world/cam", "--device", render.device]
+        return subprocess.run(command, capture_output=True, text=True, timeout=900, check=False)
+
+    big = run(id_stage(), str(render.folder / "farm_4k.####.exr"), resolution="4096x1040", samples="1")
+    assert big.returncode == 0 and (render.folder / "farm_4k.0002.exr").is_file(), big.stdout[-1500:]
+    assert "ALF_PROGRESS 100%" in big.stdout, big.stdout[-1500:]
+
+    tokens = {"tok_a.${F4}.exr": ["color", "primId"], "tok_b.%d.exr": ["color"], "tok_c.$FF.exr": ["color"],
+              "tok_d.$F99999999999999999999.exr": ["color"]}
+    result = run(products_stage(folder, tokens), str(render.folder / "farm_beauty.####.png"), "--products",
+                 name="tokens", frames="2,2.5")
+    written = sorted(p.name for p in render.folder.iterdir() if p.name.startswith("tok_"))
+    assert result.returncode == 0, result.stdout[-1500:]
+    assert written == ["tok_a.0002.5.exr", "tok_a.0002.exr", "tok_b.2.5.exr", "tok_b.2.exr", "tok_c.2.5.exr",
+                       "tok_c.2.exr", f"tok_d.{2:016d}.5.exr", f"tok_d.{2:016d}.exr"], written
+    names = list(oiio.ImageBuf(str(render.folder / "tok_a.0002.exr")).spec().channelnames)
+    assert any("Prim ID" in n for n in names), ("the product keeps its pass beside a PNG image", names)
+    assert (render.folder / "farm_beauty.0002.png").is_file()
+
+    empty = run(products_stage(folder, {"none.$F4.exr": ["alpha"]}), "--products", name="empty")
+    assert empty.returncode == 2 and "has no pass" in empty.stdout, (empty.returncode, empty.stdout[-800:])
+    assert not (render.folder / "none.0002.exr").exists()
+    missing = subprocess.run([render.path, str(render.folder / "no_such.usda"), str(render.folder / "x.exr")],
+                             capture_output=True, text=True, timeout=120, check=False)
+    assert missing.returncode == 3, (missing.returncode, missing.stdout[-500:])
+    assert subprocess.run([render.path], capture_output=True, text=True, timeout=120).returncode == 2
+
+    if sys.platform != "win32":  # Windows has no SIGTERM to send (terminate() kills)
+        usd = render.folder / "interrupt.usda"
+        usd.write_text(id_stage())
+        image = render.folder / "interrupt.0001.exr"
+        process = subprocess.Popen([render.path, str(usd), str(render.folder / "interrupt.####.exr"), "--frames", "1",
+                                    "--resolution", "512x512", "--samples", "100000", "--camera", "/world/cam",
+                                    "--device", render.device], stdout=subprocess.PIPE, text=True)
+        for line in process.stdout:
+            if line.startswith("ALF_PROGRESS"):
+                break
+        process.send_signal(signal.SIGTERM)
+        out, _ = process.communicate(timeout=120)
+        assert process.returncode == 130 and "interrupted" in out, (process.returncode, out[-800:])
+        assert not image.exists() and not list(render.folder.glob(".interrupt*partial*"))
+
+
 TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
@@ -1691,7 +1779,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
-         test_embedded_stage_renders_as_the_delegate, test_render_products]
+         test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm]
 
 
 def main() -> int:
