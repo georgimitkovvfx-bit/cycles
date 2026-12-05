@@ -1378,6 +1378,33 @@ def test_instance_arrays_between_frames(render):
         assert abs(both - first).mean() > 5e-3, (name, "nothing moved")
 
 
+def test_instance_arrays_with_shadow_linking(render):
+    """USD Nodes plan 37 › D1: a light with a shadow-link collection sends the path through Cycles' shadow-linking
+    kernels, which neither set nor kept the nested placement of the hit: acne and wrong subsurface on nested
+    instances. Here it excludes a far cube only, so nested and expanded placements render alike."""
+    lamp = '''    def SphereLight "lamp" (
+        prepend apiSchemas = ["CollectionAPI:shadowLink"]
+    )
+    {
+        float inputs:intensity = 300
+        float inputs:radius = 0.3
+        double3 xformOp:translate = (0, -2, 6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        uniform bool collection:shadowLink:includeRoot = 1
+        rel collection:shadowLink:excludes = </world/far>
+    }
+''' + box("far", 60, 60, 60, 1, 1, 1)
+    sun = '    def DistantLight "sun"'
+    for name, sss in (("plain", False), ("sss", True)):
+        on = render(f"shadow_link_arrays_{name}", nested_forest(True, False, False, False, False, sss, False)
+                    .replace(sun, lamp + sun, 1), size=(96, 96), samples=16)
+        off = render(f"shadow_link_objects_{name}", nested_forest(False, False, False, False, False, sss, False)
+                     .replace(sun, lamp + sun, 1), size=(96, 96), samples=16)
+        difference = abs(on - off).max(axis=2)
+        assert abs(on.mean() - off.mean()) < 0.02 * off.mean() and difference.mean() < 0.02, \
+            (name, on.mean(), off.mean(), difference.mean())
+
+
 def test_nested_placements_turned_emissive_between_frames(render):
     """USD Nodes plan 37 › A3: the leaves' material turns emissive on frame 2. Their emitters (one per placement) are
     placed by the object manager, which a shader edit did not start: the light tree wrote them before its array (heap
@@ -1912,7 +1939,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
          test_more_placements_than_cycles_can_index_fail, test_embedded_stage_renders_as_the_delegate,
          test_render_products, test_cycles_usd_render_for_a_farm, test_primvars_named_as_passes_and_karma_ray_values,
-         test_render_vars_of_one_name]
+         test_render_vars_of_one_name, test_instance_arrays_with_shadow_linking]
 def products_stage(folder: str, products: dict[str, list[str]]) -> str:
     """``id_stage`` with a RenderProduct per (productName, its RenderVars' source names)."""
     stage = id_stage().replace("    metersPerUnit = 1\n",

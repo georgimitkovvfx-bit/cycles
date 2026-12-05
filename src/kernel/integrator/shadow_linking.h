@@ -39,6 +39,9 @@ ccl_device_forceinline void shadow_linking_store_last_primitives(IntegratorState
       state, isect, prim);
   INTEGRATOR_STATE_WRITE(state, shadow_link, last_isect_object) = INTEGRATOR_STATE(
       state, isect, object);
+  /* USDNODES: and its nested placement: the main path's self-intersection compares it (USD Nodes plan 37 > D1). */
+  INTEGRATOR_STATE_WRITE(state, shadow_link, last_isect_instance) = INTEGRATOR_STATE(
+      state, isect, instance);
 }
 
 ccl_device_forceinline void shadow_linking_restore_last_primitives(IntegratorState state)
@@ -47,6 +50,8 @@ ccl_device_forceinline void shadow_linking_restore_last_primitives(IntegratorSta
       state, shadow_link, last_isect_prim);
   INTEGRATOR_STATE_WRITE(state, isect, object) = INTEGRATOR_STATE(
       state, shadow_link, last_isect_object);
+  INTEGRATOR_STATE_WRITE(state, isect, instance) = INTEGRATOR_STATE(
+      state, shadow_link, last_isect_instance);
 }
 
 /* Schedule shadow linking intersection kernel if it is needed.

@@ -194,4 +194,6 @@ KERNEL_STRUCT_MEMBER(shadow_link, uint16_t, dedicated_light_weight, KERNEL_FEATU
 /* Copy of primitive and object from the last main path intersection. */
 KERNEL_STRUCT_MEMBER(shadow_link, int, last_isect_prim, KERNEL_FEATURE_SHADOW_LINKING)
 KERNEL_STRUCT_MEMBER(shadow_link, int, last_isect_object, KERNEL_FEATURE_SHADOW_LINKING)
+/* USDNODES: the nested placement of the main path's hit (USD Nodes plan 37 > D1). */
+KERNEL_STRUCT_MEMBER(shadow_link, int, last_isect_instance, KERNEL_FEATURE_SHADOW_LINKING)
 KERNEL_STRUCT_END(shadow_link)

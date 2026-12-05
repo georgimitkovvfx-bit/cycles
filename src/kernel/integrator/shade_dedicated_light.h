@@ -68,9 +68,12 @@ ccl_device void shadow_linking_setup_ray_from_intersection(
    * but before the main intersection is re-used to find light to trace a ray to. */
   ray->self.object = INTEGRATOR_STATE(state, shadow_link, last_isect_object);
   ray->self.prim = INTEGRATOR_STATE(state, shadow_link, last_isect_prim);
+  /* USDNODES: and its nested placement (USD Nodes plan 37 > D1). */
+  ray->self.instance = INTEGRATOR_STATE(state, shadow_link, last_isect_instance);
 
   ray->self.light_object = isect->object;
   ray->self.light_prim = isect->prim;
+  ray->self.light_instance = isect->instance;
 }
 
 ccl_device bool shadow_linking_shade_light(KernelGlobals kg,

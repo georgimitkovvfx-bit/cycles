@@ -189,6 +189,9 @@ ccl_device bool shadow_linking_intersect(KernelGlobals kg, IntegratorState state
 
   ray.self.prim = INTEGRATOR_STATE(state, isect, prim);
   ray.self.object = INTEGRATOR_STATE(state, isect, object);
+  /* USDNODES: a nested object is one placement of many: without it, its own other placements were skipped as self and
+   * the hit itself not (acne, wrong subsurface; USD Nodes plan 37 > D1). */
+  ray.self.instance = INTEGRATOR_STATE(state, isect, instance);
   ray.self.light_object = OBJECT_NONE;
   ray.self.light_prim = PRIM_NONE;
 
