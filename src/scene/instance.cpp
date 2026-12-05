@@ -279,7 +279,6 @@ void InstanceExpansion::generate(Scene *scene, Progress &progress)
 
     /* Every element of an array places the same objects: one slot range per element, filled in parallel. */
     const size_t per_element = placements_per_element(array.get());
-    const size_t count = array->size() * per_element;
     if (count < made.size()) {
       scene->delete_nodes(std::set<Object *>(made.begin() + count, made.end()), scene);
       made.resize(count);
