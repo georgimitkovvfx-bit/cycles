@@ -1299,7 +1299,8 @@ def test_nesting_follows_a_shader_turned_emissive_without_the_light_tree(render)
     both = render("no_tree_glow_both", stage, size=(96, 96), samples=16, frames="1-2")
     alone = render("no_tree_glow_alone", stage, size=(96, 96), samples=16, frames="2")
     assert abs(both.mean() - alone.mean()) < 0.02 * alone.mean(), (both.mean(), alone.mean())
-    assert " nested 0 " in render.output, ("emission without the light tree is expanded", render.output[-500:])
+    # the glowing leaves expanded (6 objects), the trunks still one nested chain of 2
+    assert "placed 7 nested 1 (2 instances)" in render.output, render.output[-500:]
 
 
 def test_more_placements_than_cycles_can_index_fail(render):
