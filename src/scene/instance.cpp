@@ -651,7 +651,10 @@ void InstanceExpansion::tag_emission_changed(Scene *scene, Shader *shader)
     }
     for (const Node *node : object->get_geometry()->get_used_shaders()) {
       if (node == shader) {
-        scene->object_manager->tag_update(scene, ObjectManager::OBJECT_MODIFIED);
+        /* The instance tables only (InstanceExpansion::device_update, in the object manager's update): the geometry
+         * and its BVH are as they were. OBJECT_MODIFIED also rebuilt the BVH with the nested levels kept, which
+         * CUDA then traced out of bounds (an illegal address). */
+        scene->object_manager->tag_update(scene, ObjectManager::GEOMETRY_MANAGER);
         return;
       }
     }
