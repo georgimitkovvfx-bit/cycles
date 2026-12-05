@@ -22,6 +22,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
+#include <functional>
+
+#ifdef _WIN32
+#  include "util/windows.h"
+#  include <process.h>
+#else
+#  include <pthread.h>
+#endif
 #include <deque>
 #include <map>
 #include <set>
@@ -182,6 +191,61 @@ bool IsSpace(const std::string &space, const char *name)
   return space == name || (std::string(name) == "object" && space == "model");
 }
 
+/* Run `fn` on a thread of its own with a large stack, and wait for it. The translator recurses once per node of
+ * a chain, and its frames are large (Atomic holds the locals of every node category): eight chained mixes
+ * overflowed the 1 MB stack of a Windows thread, and a leaf material from a Blender node tree is deeper than that.
+ * The size is address space, committed only as far as it is used. */
+void RunWithDeepStack(const std::function<void()> &fn)
+{
+  constexpr size_t stackSize = size_t(256) << 20;
+  struct Call {
+    const std::function<void()> &fn;
+    std::exception_ptr error;
+    void run()
+    {
+      try {
+        fn();
+      }
+      catch (...) {
+        error = std::current_exception();
+      }
+    }
+  } call{fn, nullptr};
+#ifdef _WIN32
+  const auto entry = [](void *arg) -> unsigned {
+    static_cast<Call *>(arg)->run();
+    return 0;
+  };
+  const uintptr_t handle = _beginthreadex(
+      nullptr, unsigned(stackSize), entry, &call, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+  if (!handle) {
+    fn(); /* No thread: as before, on the caller's stack. */
+    return;
+  }
+  WaitForSingleObject(HANDLE(handle), INFINITE);
+  CloseHandle(HANDLE(handle));
+#else
+  const auto entry = [](void *arg) -> void * {
+    static_cast<Call *>(arg)->run();
+    return nullptr;
+  };
+  pthread_attr_t attribute;
+  pthread_attr_init(&attribute);
+  pthread_attr_setstacksize(&attribute, stackSize);
+  pthread_t thread;
+  const bool started = pthread_create(&thread, &attribute, entry, &call) == 0;
+  pthread_attr_destroy(&attribute);
+  if (!started) {
+    fn();
+    return;
+  }
+  pthread_join(thread, nullptr);
+#endif
+  if (call.error) {
+    std::rethrow_exception(call.error);
+  }
+}
+
 class Translator {
  public:
   Translator(ShaderGraph *graph, mx::DocumentPtr doc, const SdfPath &materialId)
@@ -192,15 +256,21 @@ class Translator {
   /* Value of an output of a node in the document. */
   Val Eval(const mx::NodePtr &node, const std::string &output)
   {
-    return Eval(node, output, nullptr);
+    Val v;
+    RunWithDeepStack([&] { v = Eval(node, output, nullptr); });
+    return v;
   }
 
   /* Connect an output of a node in the document to an input, or set it as constant. */
   bool LinkOutput(const mx::NodePtr &node, const std::string &output, ShaderInput *in)
   {
-    const Val v = Eval(node, output, nullptr);
-    Link(v, in);
-    return v.kind != Kind::None;
+    bool linked = false;
+    RunWithDeepStack([&] {
+      const Val v = Eval(node, output, nullptr);
+      Link(v, in);
+      linked = v.kind != Kind::None;
+    });
+    return linked;
   }
 
  private:

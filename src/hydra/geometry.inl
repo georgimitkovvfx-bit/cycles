@@ -232,6 +232,9 @@ void HdCyclesGeometry<Base, CyclesBase>::Sync(HdSceneDelegate *sceneDelegate,
   const bool instancePrimvarsDirty = HdChangeTracker::IsInstancerDirty(*dirtyBits, id) ||
                                      (*dirtyBits & (HdChangeTracker::DirtyPrimvar |
                                                     HdChangeTracker::DirtyMaterialId));
+  /* The shaders of material subsets come with the topology, in Populate: after this choice. */
+  const bool subsetShadersDirty = instancePrimvarsDirty ||
+                                  (*dirtyBits & HdChangeTracker::DirtyTopology);
   if (_prototype && (HdChangeTracker::IsTransformDirty(*dirtyBits, id) || instancePrimvarsDirty)) {
     SyncInstanceArrays(sceneDelegate, renderParam, lock.scene, primDs, instancePrimvarsDirty);
   }
@@ -414,6 +417,32 @@ void HdCyclesGeometry<Base, CyclesBase>::Sync(HdSceneDelegate *sceneDelegate,
     Populate(sceneDelegate, populateBits, rebuild);
   }
   Scene *const scene = lockHolder->scene;
+
+  /* Instance primvars again for a prim with material subsets: which of them shaders read was chosen
+   * above from the prim's own shader alone, the subsets' are among the used shaders only since
+   * Populate. Without this a shader bound through a GeomSubset read every instance primvar as 0. */
+  if (subsetShadersDirty && _geom->get_used_shaders().size() > 1) {
+    if (_prototype) {
+      SyncInstanceArrays(sceneDelegate, renderParam, scene, primDs, true);
+    }
+    else if (auto *const instancer = static_cast<HdCyclesInstancer *>(
+                 sceneDelegate->GetRenderIndex().GetInstancer(Base::GetInstancerId())))
+    {
+      std::vector<HdCyclesInstancer::Primvar> instancePrimvars;
+      instancer->ComputeInstanceTransforms(
+          id,
+          GetObjectMotionTimes(HdXformSchema::GetFromParent(primDs).GetMatrix()),
+          &instancePrimvars);
+      SetInstancePrimvars(scene, primDs, instancePrimvars);
+      _instanceSettings.clear();
+      for (HdCyclesInstancer::Primvar &pv : instancePrimvars) {
+        if (!pv.elements.empty()) {
+          _instanceSettings.push_back(std::move(pv));
+        }
+      }
+    }
+  }
+
   /* A refit keeps the time steps the BVH was built with, and their buffers that changing the
    * motion steps freed. */
   rebuild |= _geom->motion_steps_is_modified() || _geom->use_motion_blur_is_modified();
