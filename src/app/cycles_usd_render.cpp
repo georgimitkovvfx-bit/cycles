@@ -150,6 +150,11 @@ const std::unordered_map<std::string, LayerInfo> kLayers = {
     {"environment", {"Environment", "RGB"}},
     {"ambient_occlusion", {"Ambient Occlusion", "RGB"}},
     {"shadow_catcher", {"Shadow Catcher", "RGB"}},
+    /* Karma's ray values, as the delegate maps them in husk (USD Nodes plan 37 > C7: the app dropped them) */
+    {"ray:hitP", {"Position", "XYZ"}},
+    {"ray:hitPz", {"Depth", "Z"}},
+    {"ray:hitN", {"Normal", "XYZ"}},
+    {"ray:primid", {"Prim ID", "X"}},
 };
 const char *const kViewLayer = "ViewLayer";
 /* Their passes hold the ID plus one (HdCyclesMaterial::AddIdAOVs), as the Hydra render buffers convert them. */
@@ -337,7 +342,7 @@ class LayerOutputDriver : public OutputDriver {
           value = value < 1e9f ? value * layer.scale : value; /* the background stays far */
         }
       }
-      if (std::find(std::begin(kIdAovs), std::end(kIdAovs), layer.pass) != std::end(kIdAovs)) {
+      if (std::find(std::begin(kIdAovs), std::end(kIdAovs), pass) != std::end(kIdAovs)) {
         for (float &value : buffer) {
           value -= 1.0f;
         }

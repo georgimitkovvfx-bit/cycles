@@ -993,6 +993,45 @@ def test_id_aovs(render):
     assert values[0] < 0.01 and abs(values[1] - 1) < 0.02 and abs(values[2] - 2) < 0.04, values
 
 
+def test_primvars_named_as_passes_and_karma_ray_values(render):
+    """USD Nodes plan 37 › C7: a RenderVar of sourceType primvar named as a pass (`normal`) is the primvar, not the
+    pass; Karma's ray values (`ray:hitP`, `ray:hitN`) are the passes husk gives them, in cycles_usd_render too (they
+    were dropped)."""
+    stage = plane(PREVIEW % {"diffuse": "color3f inputs:diffuseColor = (0.5, 0.5, 0.5)", "color_space": ""})
+    points = "point3f[] points = [(-500"
+    assert points in stage
+    stage = stage.replace(points, "color3f primvars:normal = (0.25, 0.5, 0.75)\n        " + points, 1)
+    stage = stage.replace("    metersPerUnit = 1\n",
+                          '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    variables = (("nrm", "normal", "primvar", "color3f"), ("P", "ray:hitP", "raw", "point3f"),
+                 ("N", "ray:hitN", "raw", "normal3f"))
+    stage += """
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </world/cam>
+        rel products = </Render/product>
+    }
+    def RenderProduct "product"
+    {
+        rel orderedVars = [%s]
+%s    }
+}
+""" % (", ".join(f"</Render/product/{name}>" for name, *_rest in variables), "".join(f'''        def RenderVar "{name}"
+        {{
+            uniform token dataType = "{data}"
+            uniform string sourceName = "{source}"
+            uniform token sourceType = "{kind}"
+        }}
+''' for name, source, kind, data in variables))
+    primvar = [middle(render("pass_named_primvar", stage, channel=f"nrm.{c}")) for c in "RGB"]
+    assert max(abs(a - b) for a, b in zip(primvar, (0.25, 0.5, 0.75))) < 0.01, primvar
+    normal_z = middle(render("karma_hitN", stage, channel="Normal.Z"))
+    assert abs(abs(normal_z) - 1) < 0.01, normal_z
+    render("karma_hitP", stage, channel="Position.X")
+
+
 def test_render_vars_of_one_name(render):
     """USD Nodes plan 37 › C9: two shader AOVs of one source get channels of their own (they had one name); two
     RenderVars of one prim name in different scopes that render different things are an error, not the first one's
@@ -1742,7 +1781,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
+         test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values, test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products]
 

@@ -172,7 +172,10 @@ PassType AovToPassType(const HdRenderPassAovBinding &aovBinding)
     return PASS_COMBINED;
   }
 
-  const PassType type = HdCyclesSession::GetPassType(sourceName);
+  /* A primvar is a primvar even when it has a pass's name (`normal`, `uv`, `depth`, ...), as in cycles_usd_render
+   * (USD Nodes plan 37 > C7); Karma's UV var, primvar `st`, is Cycles' UV pass. */
+  const bool primvar = GetAovSetting(aovBinding, TfToken("sourceType")) == "primvar" && name != "st";
+  const PassType type = primvar ? PASS_NONE : HdCyclesSession::GetPassType(sourceName);
   if (type != PASS_NONE) {
     return type;
   }
@@ -209,11 +212,14 @@ TfToken HdCyclesSession::GetIdAov(const TfToken &sourceName)
 
 string HdCyclesSession::GetPrimvar(const string &sourceName, const TfToken &sourceType)
 {
-  if (GetPassType(TfToken(sourceName)) != PASS_NONE) {
-    return string();
-  }
   if (TfStringStartsWith(sourceName, "primvars:")) {
     return sourceName.substr(strlen("primvars:"));
+  }
+  if (sourceType == "primvar" && sourceName != "st") {
+    return sourceName; /* a pass's name too (`normal`): still the primvar (AovToPassType) */
+  }
+  if (GetPassType(TfToken(sourceName)) != PASS_NONE) {
+    return string();
   }
   return sourceType == "primvar" ? sourceName : string();
 }
