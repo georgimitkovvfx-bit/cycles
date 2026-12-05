@@ -1405,7 +1405,7 @@ int render(const Options &o)
     }
   };
 
-  for (const double frame : frames) {
+  for (const double &frame : frames) {
     frame_index = &frame - frames.data();
     if (interrupted) {
       fail("interrupted before frame " + frame_text(frame, 0), EXIT_INTERRUPT);
