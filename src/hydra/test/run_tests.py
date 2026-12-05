@@ -1756,7 +1756,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
          test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
-         test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
+         test_nested_placements_turned_emissive_between_frames,
+         test_many_prototypes_of_a_moving_instancer_between_frames, test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products]
 
 
