@@ -1899,20 +1899,6 @@ def Scope "Render"
     assert "CYCLES_USD_RENDER_SKIP" not in third.stdout and ids.is_file(), "a missing product renders the frame"
 
 
-TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material,
-         test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
-         test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
-         test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
-         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry,
-         test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
-         test_preview_shading, test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
-         test_nested_placements_turned_emissive_between_frames,
-         test_many_prototypes_of_a_moving_instancer_between_frames, test_scattered_instanceable_assets_nest,
-         test_shader_aovs, test_nested_volumes, test_instance_random_ids,
-         test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
-         test_more_placements_than_cycles_can_index_fail, test_embedded_stage_renders_as_the_delegate,
-         test_render_products, test_cycles_usd_render_for_a_farm, test_primvars_named_as_passes_and_karma_ray_values,
-         test_render_vars_of_one_name]
 def products_stage(folder: str, products: dict[str, list[str]]) -> str:
     """``id_stage`` with a RenderProduct per (productName, its RenderVars' source names)."""
     stage = id_stage().replace("    metersPerUnit = 1\n",
@@ -2000,14 +1986,20 @@ def test_cycles_usd_render_for_a_farm(render):
         assert not image.exists() and not list(render.folder.glob(".interrupt*partial*"))
 
 
-TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
+TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material,
+         test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
-         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
-         test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values, test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
+         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry,
+         test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
+         test_preview_shading, test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values,
+         test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
-         test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm]
+         test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_nested_placements_turned_emissive_between_frames,
+         test_many_prototypes_of_a_moving_instancer_between_frames,
+         test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
+         test_more_placements_than_cycles_can_index_fail]
 
 
 def main() -> int:
