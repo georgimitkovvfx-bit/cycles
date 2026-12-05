@@ -7,8 +7,10 @@
 #include "device/device.h"
 #include "scene/devicescene.h"
 #include "scene/geometry.h"
+#include "scene/hair.h"
 #include "scene/integrator.h"
 #include "scene/object.h"
+#include "scene/pointcloud.h"
 #include "scene/scene.h"
 #include "scene/shader.h"
 
@@ -372,13 +374,33 @@ uint64_t InstanceExpansion::kernel_features(const Scene *scene, const bool use_m
     return 0;
   }
   uint64_t features = device_nests(scene) ? KERNEL_FEATURE_INSTANCE_NESTING : 0;
-  if (use_motion) {
-    for (const unique_ptr<InstanceArray> &array : expansion->arrays_) {
-      if (array->steps.size() > 1) {
-        /* Moving levels: OptiX's pipeline needs motion even when no object moves itself. */
-        features |= KERNEL_FEATURE_OBJECT_MOTION;
-        break;
-      }
+  for (const unique_ptr<InstanceArray> &array : expansion->arrays_) {
+    if (use_motion && array->steps.size() > 1) {
+      /* Moving levels: OptiX's pipeline needs motion even when no object moves itself. */
+      features |= KERNEL_FEATURE_OBJECT_MOTION;
+    }
+    /* The prototypes are outside the scene's objects, which the scene's features come from (USD Nodes plan 37 >
+     * D5: in a render that syncs once, a curve-only or moving prototype lost its curves or motion on OptiX). */
+    const Object *prototype = array->object;
+    const Geometry *geom = prototype ? prototype->get_geometry() : nullptr;
+    if (!geom) {
+      continue;
+    }
+    if (use_motion && (prototype->use_motion() || geom->get_use_motion_blur())) {
+      features |= KERNEL_FEATURE_OBJECT_MOTION;
+    }
+    if (geom->is_hair()) {
+      features |= static_cast<const Hair *>(geom)->curve_shape == CURVE_RIBBON ? KERNEL_FEATURE_HAIR_RIBBON :
+                                                                                 KERNEL_FEATURE_HAIR_THICK;
+    }
+    else if (geom->is_pointcloud()) {
+      features |= KERNEL_FEATURE_POINTCLOUD;
+    }
+    if (prototype->has_light_linking()) {
+      features |= KERNEL_FEATURE_LIGHT_LINKING;
+    }
+    if (prototype->has_shadow_linking()) {
+      features |= KERNEL_FEATURE_SHADOW_LINKING;
     }
   }
   return features;

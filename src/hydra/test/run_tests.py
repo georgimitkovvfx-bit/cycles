@@ -1378,6 +1378,58 @@ def test_instance_arrays_between_frames(render):
         assert abs(both - first).mean() > 5e-3, (name, "nothing moved")
 
 
+def test_instance_arrays_of_curves(render):
+    """USD Nodes plan 37 › D5: the kernel's features came from the scene's objects before the instance arrays placed
+    any: a point instancer of curves alone rendered without curves where the features pick the kernels (OptiX).
+    Nested and expanded render alike, curves seen (the sky's white behind dark curves)."""
+    def stage(arrays: bool) -> str:
+        return (HEADER % 1).replace("    metersPerUnit = 1\n", '    metersPerUnit = 1\n    renderSettingsPrimPath = '
+                                    '"/Render/settings"\n', 1) + f'''def Xform "world"
+{{
+    def DomeLight "sky"
+    {{
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 12)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+    def PointInstancer "scatter"
+    {{
+        rel prototypes = </world/scatter/protos/strand>
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(0, -2, 0), (0, 0, 0), (0, 2, 0)]
+        def Scope "protos"
+        {{
+            def BasisCurves "strand"
+            {{
+                uniform token type = "linear"
+                int[] curveVertexCounts = [2]
+                point3f[] points = [(-3, 0, 0), (3, 0, 0)]
+                float[] widths = [0.4] (interpolation = "constant")
+                color3f[] primvars:displayColor = [(0, 0, 0)]
+            }}
+        }}
+    }}
+}}
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        custom bool cycles:instance_arrays = {1 if arrays else 0}
+    }}
+}}
+'''
+    on = render("curve_arrays", stage(True), size=(64, 64), samples=4)
+    off = render("curve_objects", stage(False), size=(64, 64), samples=4)
+    assert off.mean() < 0.95 * float(off.max()), ("the curves are in the picture", off.mean())
+    assert abs(on.mean() - off.mean()) < 0.02 * off.mean(), (on.mean(), off.mean())
+
+
 def test_instance_arrays_with_shadow_linking(render):
     """USD Nodes plan 37 › D1: a light with a shadow-link collection sends the path through Cycles' shadow-linking
     kernels, which neither set nor kept the nested placement of the hit: acne and wrong subsurface on nested
@@ -2026,7 +2078,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
-         test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking]
+         test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking,
+         test_instance_arrays_of_curves]
 
 
 def main() -> int:
