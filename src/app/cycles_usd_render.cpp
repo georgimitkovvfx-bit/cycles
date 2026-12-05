@@ -486,8 +486,18 @@ vector<StageVar> stage_vars(const UsdStageRefPtr &stage, const UsdRenderSettings
         continue;
       }
       StageVar found = stage_var(var, varPath);
-      if (std::none_of(names.begin(), names.end(), [&](const StageVar &known) { return known.aov == found.aov; })) {
+      const auto known = std::find_if(
+          names.begin(), names.end(), [&](const StageVar &other) { return other.aov == found.aov; });
+      if (known == names.end()) {
         names.push_back(std::move(found));
+      }
+      else if (known->source != found.source || known->type != found.type || known->value != found.value) {
+        /* The passes are named by the vars: the second would get the first's pixels (USD Nodes plan 37 > C9). */
+        printf("CYCLES_USD_RENDER_ERROR two RenderVars named %s render different things (%s): rename one\n",
+               found.aov.c_str(),
+               varPath.GetText());
+        fflush(stdout);
+        exit(2);
       }
     }
   }
@@ -1152,6 +1162,9 @@ int render(const Options &o)
         }
         const int components = Pass::get_info(type).num_components;
         layer.exr = var.type == "raw" || var.type.IsEmpty() ? var.source : aov;
+        if (std::any_of(layers.begin(), layers.end(), [&](const Layer &other) { return other.exr == layer.exr; })) {
+          layer.exr = aov; /* two vars of one source: each its own channels (they had one name, USD Nodes plan 37 > C9) */
+        }
         layer.channels = components == 1 ? "X" : (components == 3 ? "RGB" : "RGBA");
       }
       HdRenderPassAovBinding binding;

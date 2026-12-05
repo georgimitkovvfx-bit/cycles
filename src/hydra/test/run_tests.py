@@ -993,6 +993,49 @@ def test_id_aovs(render):
     assert values[0] < 0.01 and abs(values[1] - 1) < 0.02 and abs(values[2] - 2) < 0.04, values
 
 
+def test_render_vars_of_one_name(render):
+    """USD Nodes plan 37 › C9: two shader AOVs of one source get channels of their own (they had one name); two
+    RenderVars of one prim name in different scopes that render different things are an error, not the first one's
+    pixels twice."""
+    def stage(first: str, second: str, sources: tuple[str, str]) -> str:
+        base = id_stage().replace("    metersPerUnit = 1\n",
+                                  '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+        variables = "".join(f'''    def Scope "{scope}"
+    {{
+        def RenderVar "{name}"
+        {{
+            uniform token dataType = "color3f"
+            uniform string sourceName = "{source}"
+            uniform token sourceType = "raw"
+        }}
+    }}
+''' for scope, name, source in (("a", first, sources[0]), ("b", second, sources[1])))
+        return base + f'''
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        rel products = </Render/product>
+    }}
+    def RenderProduct "product"
+    {{
+        rel orderedVars = [</Render/a/{first}>, </Render/b/{second}>]
+    }}
+{variables}}}
+'''
+
+    render("vars_one_source", stage("first", "second", ("mask", "mask")), size=(32, 32), samples=1,
+           channel="second.R")
+    usd = render.folder / "vars_one_name.usda"
+    usd.write_text(stage("glow", "glow", ("mask", "matte")))
+    result = subprocess.run([render.path, str(usd), str(render.folder / "vars_one_name.####.exr"), "--frames", "1",
+                             "--resolution", "32x32", "--samples", "1", "--camera", "/world/cam", "--device",
+                             render.device], capture_output=True, text=True, timeout=300, check=False)
+    assert result.returncode == 2 and "two RenderVars named glow" in result.stdout, \
+        (result.returncode, result.stdout[-800:])
+
+
 def nested_forest(arrays: bool, motion: bool, tint: bool = True, deform: bool = False, vector: bool = False,
                   sss: bool = False, emit: bool = False) -> str:
     """Two trees of a nested point instancer seen from above, the second turned and scaled, each a trunk and an
@@ -1699,7 +1742,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
+         test_id_aovs, test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products]
 
