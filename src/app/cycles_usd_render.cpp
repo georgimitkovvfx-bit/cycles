@@ -968,9 +968,8 @@ SdfPath choose_camera(const UsdStageRefPtr &stage, const UsdRenderSettings &sett
   fail("no camera in the stage", EXIT_USAGE);
 }
 
-/* The executable sits in <plugin>/bin: Cycles' resources (kernels) in <plugin>/hdCycles/resources, USD's plugins in
- * <plugin>/usd and <plugin>/usd_plugins. */
-std::filesystem::path plugin_folder()
+/* The executable's folder. */
+std::filesystem::path executable_folder()
 {
 #ifdef _WIN32
   wchar_t buffer[32768];
@@ -986,7 +985,52 @@ std::filesystem::path plugin_folder()
   }
   buffer[length] = '\0';
 #endif
-  return std::filesystem::path(buffer).parent_path().parent_path();
+  return std::filesystem::path(buffer).parent_path();
+}
+
+/* Where Cycles' resources, USD's plugins, Cycles' shader registry and the colour management are. */
+struct Layout {
+  std::filesystem::path resources; /* kernels (lib/), OSL shaders (shader/) */
+  std::filesystem::path shader;    /* OSL shaders when not in the resources */
+  std::vector<std::string> usd_plugins;
+  std::filesystem::path sdr;
+  std::filesystem::path ocio;
+};
+
+/* Two installs. hdcycles-blender's add-on: the executable in <plugin>/bin, Cycles' resources in
+ * <plugin>/hdCycles/resources, USD's plugins in <plugin>/usd and <plugin>/usd_plugins (this repository's own install:
+ * the OSL shaders at its root). Our Blender (USD Nodes plan 39 > A2: one Cycles per install), the delegate built in:
+ * the executable beside blender, Cycles in <version>/scripts/addons_core/cycles, USD's plugins in lib/usd (Linux) or
+ * blender.shared/usd (Windows), the colour management in <version>/datafiles. */
+Layout find_layout()
+{
+  const std::filesystem::path bin = executable_folder();
+  std::error_code error;
+  for (const auto &entry : std::filesystem::directory_iterator(bin, error)) {
+    const std::filesystem::path cycles = entry.path() / "scripts" / "addons_core" / "cycles";
+    if (entry.is_directory() && std::filesystem::exists(cycles / "hydra" / "plugInfo.json")) {
+      Layout found;
+      found.resources = cycles;
+      for (const char *usd : {"lib/usd", "blender.shared/usd"}) {
+        if (std::filesystem::exists(bin / usd)) {
+          found.usd_plugins.push_back((bin / usd).string());
+        }
+      }
+      found.sdr = cycles / "hydra" / "sdrCycles" / "resources";
+      found.ocio = entry.path() / "datafiles" / "colormanagement" / "config.ocio";
+      return found;
+    }
+  }
+  const std::filesystem::path plugin = bin.parent_path();
+  Layout found;
+  found.resources = plugin / "hdCycles" / "resources";
+  if (!std::filesystem::exists(found.resources / "shader")) {
+    found.shader = plugin / "shader";
+  }
+  found.usd_plugins = {(plugin / "usd").string(), (plugin / "usd_plugins").string()};
+  found.sdr = plugin / "hydra" / "sdrCycles" / "resources";
+  found.ocio = plugin / "colormanagement" / "config.ocio";
+  return found;
 }
 
 int render(const Options &o)
@@ -1000,27 +1044,21 @@ int render(const Options &o)
   if (const char *level = getenv("CYCLES_USD_RENDER_LOG")) {
     log_level_set(level); /* Cycles' own log: "info", "debug" … */
   }
-  const std::filesystem::path plugin = plugin_folder();
-  const std::filesystem::path resources = plugin / "hdCycles" / "resources";
-  path_init(resources.string());
-  /* Cycles' OSL shaders: the bundle's (hdcycles-blender) are in the plugin's resources, this repository's own install
-   * has them at its root (install/shader); without them OSL has none of Cycles' nodes. Only the shader folder: the
-   * install root's lib/ would be taken for precompiled GPU kernels. */
-  if (!getenv("CYCLES_SHADER_PATH") && !std::filesystem::exists(resources / "shader") &&
-      std::filesystem::exists(plugin / "shader"))
-  {
-    set_env("CYCLES_SHADER_PATH", (plugin / "shader").string());
+  const Layout layout = find_layout();
+  path_init(layout.resources.string());
+  /* Cycles' OSL shaders when they are not in the resources: without them OSL has none of Cycles' nodes. Only the
+   * shader folder: an install root's lib/ would be taken for precompiled GPU kernels. */
+  if (!getenv("CYCLES_SHADER_PATH") && !layout.shader.empty() && std::filesystem::exists(layout.shader)) {
+    set_env("CYCLES_SHADER_PATH", layout.shader.string());
   }
-  const std::filesystem::path ocio = plugin / "colormanagement" / "config.ocio";
-  if (!getenv("OCIO") && std::filesystem::exists(ocio)) {
+  if (!getenv("OCIO") && std::filesystem::exists(layout.ocio)) {
     /* Blender's colour management (sRGB, Linear Rec.709, AgX …): texture colour spaces resolve as in Blender. */
-    set_env("OCIO", ocio.string());
+    set_env("OCIO", layout.ocio.string());
   }
-  PlugRegistry::GetInstance().RegisterPlugins(
-      std::vector<std::string>{(plugin / "usd").string(), (plugin / "usd_plugins").string()});
+  PlugRegistry::GetInstance().RegisterPlugins(layout.usd_plugins);
   /* Cycles' shader registry (Sdr, hydra/registry.h): the delegate is linked in, its plugin folder not registered. */
-  if (const std::filesystem::path sdr = plugin / "hydra" / "sdrCycles" / "resources"; std::filesystem::exists(sdr)) {
-    PlugRegistry::GetInstance().RegisterPlugins(sdr.string());
+  if (std::filesystem::exists(layout.sdr)) {
+    PlugRegistry::GetInstance().RegisterPlugins(layout.sdr.string());
   }
   if (o.shaders) {
     print_shaders();
