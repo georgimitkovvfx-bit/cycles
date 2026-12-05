@@ -259,6 +259,10 @@ void Scene::device_update(Device *device_, Progress &progress)
     return;
   }
 
+  /* Instance arrays nested or expanded by conditions that changed without them (USD Nodes plan 37 > D4). */
+  if (InstanceExpansion::nesting_changed(this)) {
+    procedural_manager->tag_update();
+  }
   procedural_manager->update(this, progress);
 
   if (progress.get_cancel()) {
