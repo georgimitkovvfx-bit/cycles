@@ -159,6 +159,11 @@ const std::unordered_map<std::string, LayerInfo> kLayers = {
     {"environment", {"Environment", "RGB"}},
     {"ambient_occlusion", {"Ambient Occlusion", "RGB"}},
     {"shadow_catcher", {"Shadow Catcher", "RGB"}},
+    /* Karma's ray values, as the delegate maps them in husk (USD Nodes plan 37 > C7: the app dropped them) */
+    {"ray:hitP", {"Position", "XYZ"}},
+    {"ray:hitPz", {"Depth", "Z"}},
+    {"ray:hitN", {"Normal", "XYZ"}},
+    {"ray:primid", {"Prim ID", "X"}},
 };
 const char *const kViewLayer = "ViewLayer";
 /* Their passes hold the ID plus one (HdCyclesMaterial::AddIdAOVs), as the Hydra render buffers convert them. */
@@ -169,6 +174,8 @@ struct Layer {
   string exr;         /* Blender's pass name */
   string channels;    /* one letter per channel */
   string cycles_pass; /* the Cycles pass that holds it, when named differently */
+  float scale = 1.0f; /* the values times this, the background aside: depth from stage units to metres (USD Nodes plan
+                       * 37 > C8; Blender's Z pass is in metres) */
 };
 
 /* Writes the full image when it is done: the beauty as plain RGBA, or every pass as a Blender-style multilayer EXR
@@ -339,7 +346,12 @@ class LayerOutputDriver : public OutputDriver {
       if (!tile.get_pass_pixels(pass, count, buffer.data())) {
         printf("CYCLES_USD_RENDER_NOTE no pixels for pass %s\n", layer.pass.c_str());
       }
-      if (std::find(std::begin(kIdAovs), std::end(kIdAovs), layer.pass) != std::end(kIdAovs)) {
+      if (layer.scale != 1.0f) {
+        for (float &value : buffer) {
+          value = value < 1e9f ? value * layer.scale : value; /* the background stays far */
+        }
+      }
+      if (std::find(std::begin(kIdAovs), std::end(kIdAovs), pass) != std::end(kIdAovs)) {
         for (float &value : buffer) {
           value -= 1.0f;
         }
@@ -489,8 +501,18 @@ vector<StageVar> stage_vars(const UsdStageRefPtr &stage, const UsdRenderSettings
         continue;
       }
       StageVar found = stage_var(var, varPath);
-      if (std::none_of(names.begin(), names.end(), [&](const StageVar &known) { return known.aov == found.aov; })) {
+      const auto known = std::find_if(
+          names.begin(), names.end(), [&](const StageVar &other) { return other.aov == found.aov; });
+      if (known == names.end()) {
         names.push_back(std::move(found));
+      }
+      else if (known->source != found.source || known->type != found.type || known->value != found.value) {
+        /* The passes are named by the vars: the second would get the first's pixels (USD Nodes plan 37 > C9). */
+        printf("CYCLES_USD_RENDER_ERROR two RenderVars named %s render different things (%s): rename one\n",
+               found.aov.c_str(),
+               varPath.GetText());
+        fflush(stdout);
+        exit(2);
       }
     }
   }
@@ -1203,6 +1225,9 @@ int render(const Options &o)
       if (const auto known = kLayers.find(aov); var.source.empty() && known != kLayers.end()) {
         layer.exr = known->second.pass;
         layer.channels = known->second.channels;
+        if (layer.exr == "Depth") {
+          layer.scale = float(UsdGeomGetStageMetersPerUnit(stage));
+        }
       }
       else if (var.source.empty() && string_startswith(aov, "lightgroup_")) {
         layer.exr = "Combined_" + aov.substr(strlen("lightgroup_"));
@@ -1223,6 +1248,9 @@ int render(const Options &o)
         }
         const int components = Pass::get_info(type).num_components;
         layer.exr = var.type == "raw" || var.type.IsEmpty() ? var.source : aov;
+        if (std::any_of(layers.begin(), layers.end(), [&](const Layer &other) { return other.exr == layer.exr; })) {
+          layer.exr = aov; /* two vars of one source: each its own channels (they had one name, USD Nodes plan 37 > C9) */
+        }
         layer.channels = components == 1 ? "X" : (components == 3 ? "RGB" : "RGBA");
       }
       HdRenderPassAovBinding binding;
@@ -1236,7 +1264,9 @@ int render(const Options &o)
       layers.push_back(layer);
     }
     HdCyclesSession *const render_param = static_cast<HdCyclesSession *>(delegate.GetRenderParam());
-    render_param->SyncAovBindings(bindings);
+    if (render_param->SyncAovBindings(bindings)) {
+      render_param->UpdateDefaultSurface(); /* it writes the ID and primvar AOVs too */
+    }
     for (Layer &layer : layers) {
       layer.cycles_pass = render_param->GetPassName(TfToken(layer.pass));
     }

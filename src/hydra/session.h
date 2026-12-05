@@ -70,6 +70,9 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
 
   // Cycles pass for a Hydra AOV or Cycles pass name, PASS_NONE if there is none
   static CCL_NS::PassType GetPassType(const PXR_NS::TfToken &aovName);
+  // The Cycles pass a render pass binding renders: by its light path expression, source name or
+  // buffer, as the passes are made (SyncAovBindings)
+  static CCL_NS::PassType GetBindingPassType(const PXR_NS::HdRenderPassAovBinding &aovBinding);
 
   // Override the automatic background transparency, which depends on presence of a dome light
   void SetTransparentBackground(const std::optional<bool> transparent);
@@ -263,6 +266,9 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
     _bakeSourcesVersion = version;
   }
   std::atomic<bool> bakeChanged = false;
+  // Set when a render settings prim's vars changed (a sourceName edited), cleared when the render
+  // pass binds them again: bindings named by their var take the new source (USD Nodes plan 37 > C6)
+  std::atomic<bool> varsChanged = false;
   /* Bake margin in pixels (Blender's Extend margin). */
   std::atomic<int> bakeMargin = 16;
   /* Space of baked normals (BakeNormalSpace: 0 world, 1 object, 2 tangent). */

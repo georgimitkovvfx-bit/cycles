@@ -57,12 +57,12 @@ void HdCyclesOutputDriver::write_render_tile(const Tile &tile)
   }
 }
 
-void HdCyclesOutputDriver::convert_units(const TfToken &aovName,
+void HdCyclesOutputDriver::convert_units(const HdRenderPassAovBinding &aovBinding,
                                          float *data,
                                          const size_t num_pixels,
                                          const size_t channels) const
 {
-  if (aovName != HdAovTokens->depth || channels != 1) {
+  if (channels != 1 || HdCyclesSession::GetBindingPassType(aovBinding) != PASS_DEPTH) {
     return;
   }
   if (_renderParam->IsViewport() || _renderParam->GetDepthToWindow()) {
@@ -201,27 +201,35 @@ void HdCyclesOutputDriver::update_render_buffers(const Tile &tile, const bool fi
       }
 
       const size_t channels = HdGetComponentCount(format);
+      const string passName = _renderParam->GetPassName(aovBinding.aovName);
+      // The ID passes (primId / instanceId, Karma's ray:primid renamed to primId) hold the ID plus one, 0 for
+      // nothing: -1 the background, in any buffer. By the pass, not by an integer format: an integer buffer of
+      // another pass kept its values, an ID in a float buffer its +1 (USD Nodes plan 37 > C2).
+      const bool isId = passName == HdAovTokens->primId.GetString() ||
+                        passName == HdAovTokens->instanceId.GetString();
       // Avoid extra copy by mapping render buffer directly when dimensions/format match the tile
       if (tile.offset.x == 0 && tile.offset.y == 0 && tile.size.x == renderBuffer->GetWidth() &&
           tile.size.y == renderBuffer->GetHeight() &&
           (format >= HdFormatFloat32 && format <= HdFormatFloat32Vec4))
       {
         float *const data = static_cast<float *>(renderBuffer->Map());
-        TF_VERIFY(
-            tile.get_pass_pixels(_renderParam->GetPassName(aovBinding.aovName), channels, data));
-        convert_units(aovBinding.aovName, data, tile.size.x * tile.size.y, channels);
-        bakeNormals(aovBinding.aovName, data, channels);
-        bakeMargin(data, channels);
+        TF_VERIFY(tile.get_pass_pixels(passName, channels, data));
+        convert_units(aovBinding, data, tile.size.x * tile.size.y, channels);
+        if (isId) {
+          for (size_t i = 0, count = channels * tile.size.x * tile.size.y; i < count; ++i) {
+            data[i] -= 1.0f;
+          }
+        }
+        else {
+          bakeNormals(aovBinding.aovName, data, channels);
+          bakeMargin(data, channels);
+        }
         renderBuffer->Unmap();
       }
       else {
         pixels.resize(channels * tile.size.x * tile.size.y);
-        if (tile.get_pass_pixels(
-                _renderParam->GetPassName(aovBinding.aovName), channels, pixels.data()))
-        {
-          convert_units(aovBinding.aovName, pixels.data(), tile.size.x * tile.size.y, channels);
-          // Integer buffers hold IDs (Hydra's primId/instanceId/elementId, Karma's primid)
-          const bool isId = format == HdFormatInt32;
+        if (tile.get_pass_pixels(passName, channels, pixels.data())) {
+          convert_units(aovBinding, pixels.data(), tile.size.x * tile.size.y, channels);
           if (!isId) {
             bakeNormals(aovBinding.aovName, pixels.data(), channels);
             bakeMargin(pixels.data(), channels);

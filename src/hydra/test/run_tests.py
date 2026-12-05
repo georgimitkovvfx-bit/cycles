@@ -881,6 +881,12 @@ def test_preview_shading(render):
     shaded = middle(render("depth_none", preview_shading_stage("none", depth=True), channel="Depth.Z"))
     preview = middle(render("depth_preview", preview_shading_stage("color", depth=True), channel="Depth.Z"))
     assert shaded > 0.0 and abs(preview - shaded) < 1e-3 * shaded, (preview, shaded)
+    # USD Nodes plan 37 › C8: the depth pass in metres, as Blender's Z (the app wrote stage units): the same numbers in
+    # a centimetre stage are a hundredth of the distance.
+    centimetres = preview_shading_stage("none", depth=True).replace("    metersPerUnit = 1\n",
+                                                                    "    metersPerUnit = 0.01\n", 1)
+    centi = middle(render("depth_centimetres", centimetres, channel="Depth.Z"))
+    assert abs(centi - 0.01 * shaded) < 1e-3 * shaded, (centi, shaded)
 
 
 def id_stage(aovs=()) -> str:
@@ -978,10 +984,96 @@ def test_id_aovs(render):
     prim = ids("ids_prim", "Prim ID.X")
     assert prim["left"] == prim["middle"] == prim["right"] >= 0 and prim["single"] >= 0, prim
     assert prim["single"] != prim["left"] and prim["background"] == -1, prim
+    # USD Nodes plan 37 › C3: geometry without a material (the default surface) has its ID too
+    unbound = id_stage(("primId", "instanceId")).replace("rel material:binding = </world/plain>", "", 1)
+    pixels = render("ids_unbound", unbound, size=size, samples=8, channel="Prim ID.X")
+    assert round(float(pixels[points["single"]])) >= 0, float(pixels[points["single"]])
 
     glow = render("ids_shader", id_stage(), size=size, samples=8)
     values = [float(glow[r, c].mean()) for r, c in (points["left"], points["middle"], points["right"])]
     assert values[0] < 0.01 and abs(values[1] - 1) < 0.02 and abs(values[2] - 2) < 0.04, values
+
+
+def test_primvars_named_as_passes_and_karma_ray_values(render):
+    """USD Nodes plan 37 › C7: a RenderVar of sourceType primvar named as a pass (`normal`) is the primvar, not the
+    pass; Karma's ray values (`ray:hitP`, `ray:hitN`) are the passes husk gives them, in cycles_usd_render too (they
+    were dropped)."""
+    stage = plane(PREVIEW % {"diffuse": "color3f inputs:diffuseColor = (0.5, 0.5, 0.5)", "color_space": ""})
+    points = "point3f[] points = [(-500"
+    assert points in stage
+    stage = stage.replace(points, "color3f primvars:normal = (0.25, 0.5, 0.75)\n        " + points, 1)
+    stage = stage.replace("    metersPerUnit = 1\n",
+                          '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+    variables = (("nrm", "normal", "primvar", "color3f"), ("P", "ray:hitP", "raw", "point3f"),
+                 ("N", "ray:hitN", "raw", "normal3f"))
+    stage += """
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </world/cam>
+        rel products = </Render/product>
+    }
+    def RenderProduct "product"
+    {
+        rel orderedVars = [%s]
+%s    }
+}
+""" % (", ".join(f"</Render/product/{name}>" for name, *_rest in variables), "".join(f'''        def RenderVar "{name}"
+        {{
+            uniform token dataType = "{data}"
+            uniform string sourceName = "{source}"
+            uniform token sourceType = "{kind}"
+        }}
+''' for name, source, kind, data in variables))
+    primvar = [middle(render("pass_named_primvar", stage, channel=f"nrm.{c}")) for c in "RGB"]
+    assert max(abs(a - b) for a, b in zip(primvar, (0.25, 0.5, 0.75))) < 0.01, primvar
+    normal_z = middle(render("karma_hitN", stage, channel="Normal.Z"))
+    assert abs(abs(normal_z) - 1) < 0.01, normal_z
+    render("karma_hitP", stage, channel="Position.X")
+
+
+def test_render_vars_of_one_name(render):
+    """USD Nodes plan 37 › C9: two shader AOVs of one source get channels of their own (they had one name); two
+    RenderVars of one prim name in different scopes that render different things are an error, not the first one's
+    pixels twice."""
+    def stage(first: str, second: str, sources: tuple[str, str]) -> str:
+        base = id_stage().replace("    metersPerUnit = 1\n",
+                                  '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1)
+        variables = "".join(f'''    def Scope "{scope}"
+    {{
+        def RenderVar "{name}"
+        {{
+            uniform token dataType = "color3f"
+            uniform string sourceName = "{source}"
+            uniform token sourceType = "raw"
+        }}
+    }}
+''' for scope, name, source in (("a", first, sources[0]), ("b", second, sources[1])))
+        return base + f'''
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        rel products = </Render/product>
+    }}
+    def RenderProduct "product"
+    {{
+        rel orderedVars = [</Render/a/{first}>, </Render/b/{second}>]
+    }}
+{variables}}}
+'''
+
+    render("vars_one_source", stage("first", "second", ("mask", "mask")), size=(32, 32), samples=1,
+           channel="second.R")
+    usd = render.folder / "vars_one_name.usda"
+    usd.write_text(stage("glow", "glow", ("mask", "matte")))
+    result = subprocess.run([render.path, str(usd), str(render.folder / "vars_one_name.####.exr"), "--frames", "1",
+                             "--resolution", "32x32", "--samples", "1", "--camera", "/world/cam", "--device",
+                             render.device], capture_output=True, text=True, timeout=300, check=False)
+    assert result.returncode == 2 and "two RenderVars named glow" in result.stdout, \
+        (result.returncode, result.stdout[-800:])
 
 
 def nested_forest(arrays: bool, motion: bool, tint: bool = True, deform: bool = False, vector: bool = False,
@@ -1912,7 +2004,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
          test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
+         test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values, test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm]
 

@@ -172,7 +172,10 @@ PassType AovToPassType(const HdRenderPassAovBinding &aovBinding)
     return PASS_COMBINED;
   }
 
-  const PassType type = HdCyclesSession::GetPassType(sourceName);
+  /* A primvar is a primvar even when it has a pass's name (`normal`, `uv`, `depth`, ...), as in cycles_usd_render
+   * (USD Nodes plan 37 > C7); Karma's UV var, primvar `st`, is Cycles' UV pass. */
+  const bool primvar = GetAovSetting(aovBinding, TfToken("sourceType")) == "primvar" && name != "st";
+  const PassType type = primvar ? PASS_NONE : HdCyclesSession::GetPassType(sourceName);
   if (type != PASS_NONE) {
     return type;
   }
@@ -209,13 +212,21 @@ TfToken HdCyclesSession::GetIdAov(const TfToken &sourceName)
 
 string HdCyclesSession::GetPrimvar(const string &sourceName, const TfToken &sourceType)
 {
-  if (GetPassType(TfToken(sourceName)) != PASS_NONE) {
-    return string();
-  }
   if (TfStringStartsWith(sourceName, "primvars:")) {
     return sourceName.substr(strlen("primvars:"));
   }
+  if (sourceType == "primvar" && sourceName != "st") {
+    return sourceName; /* a pass's name too (`normal`): still the primvar (AovToPassType) */
+  }
+  if (GetPassType(TfToken(sourceName)) != PASS_NONE) {
+    return string();
+  }
   return sourceType == "primvar" ? sourceName : string();
+}
+
+PassType HdCyclesSession::GetBindingPassType(const HdRenderPassAovBinding &aovBinding)
+{
+  return AovToPassType(aovBinding);
 }
 
 PassType HdCyclesSession::GetPassType(const TfToken &aovName)
@@ -1023,13 +1034,20 @@ bool HdCyclesSession::SyncAovBindings(const HdRenderPassAovBindingVector &hostBi
       continue;
     }
     binding.aovSettings[TfToken("sourceName")] = VtValue(varName); /* a shader AOV of that name */
+    /* The active render settings' var first, else the first settings prim that has one of that name (USD Nodes
+     * plan 37 > C6: the first, active or not). */
+    const RenderSettingsAovs *found = nullptr;
+    const std::pair<string, TfToken> *source = nullptr;
     for (const auto &[path, settings] : _renderSettingsAovs) {
       const auto var = settings.vars.find(varName);
-      if (var != settings.vars.end()) {
-        binding.aovSettings[TfToken("sourceName")] = VtValue(var->second.first);
-        binding.aovSettings[TfToken("sourceType")] = VtValue(var->second.second);
-        break;
+      if (var != settings.vars.end() && (!found || (settings.active && !found->active))) {
+        found = &settings;
+        source = &var->second;
       }
+    }
+    if (source) {
+      binding.aovSettings[TfToken("sourceName")] = VtValue(source->first);
+      binding.aovSettings[TfToken("sourceType")] = VtValue(source->second);
     }
   }
   Scene *const scene = session->scene.get();
@@ -1248,6 +1266,12 @@ void HdCyclesSession::SetRenderSettingsAovs(const SdfPath &id,
                                             std::vector<TfToken> &&idAovs,
                                             std::map<string, std::pair<string, TfToken>> &&vars)
 {
+  const auto previous = _renderSettingsAovs.find(id);
+  if (previous == _renderSettingsAovs.end() ? !vars.empty() :
+                                              previous->second.vars != vars || previous->second.active != active)
+  {
+    varsChanged = true;
+  }
   if (primvarAovs.empty() && idAovs.empty() && vars.empty() && !active) {
     _renderSettingsAovs.erase(id);
   }
@@ -1307,15 +1331,21 @@ void HdCyclesSession::UpdateDefaultSurface()
 
 void HdCyclesSession::UpdateDefaultSurface(unique_ptr<ShaderGraph> graph)
 {
-  if (!_ownCyclesSession) {
-    return;  // The application owns the scene and its default shaders
+  if (embedded) {
+    return;  // The host's own default surface (Blender's)
   }
 
   Scene *const scene = session->scene.get();
   if (!graph) {
     graph = make_unique<ShaderGraph>();
+    if (!_ownCyclesSession) {
+      /* An application's session (cycles_usd_render) keeps Cycles' own default surface, with the ID and primvar
+       * AOVs added: geometry without a material had none (-1 / black, USD Nodes plan 37 > C3). */
+      PrincipledBsdfNode *bsdfNode = graph->create_node<PrincipledBsdfNode>();
+      graph->connect(bsdfNode->output("BSDF"), graph->output()->input("Surface"));
+    }
     /* The clay material override is the gray Diffuse BSDF, like in HdCyclesMaterial::Sync. */
-    if (GetMaterialOverride() == "clay") {
+    else if (GetMaterialOverride() == "clay") {
       DiffuseBsdfNode *diffuseNode = graph->create_node<DiffuseBsdfNode>();
       graph->connect(diffuseNode->output("BSDF"), graph->output()->input("Surface"));
     }
