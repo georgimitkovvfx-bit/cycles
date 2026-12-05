@@ -87,11 +87,13 @@
 #include <OpenImageIO/imageio.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <unordered_map>
 #include <cstdio>
 #include <filesystem>
+#include <thread>
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
 
@@ -1393,16 +1395,15 @@ int render(const Options &o)
     }
   });
   std::atomic<size_t> frame_index = 0;
-  int shown_percent = -1; /* the callback runs under the progress' update mutex */
-  progress.set_update_callback([&] {
-    const double done = (double(frame_index) + std::clamp(progress.get_progress(), 0.0, 1.0)) / frames.size();
-    const int percent = int(done * 100.0);
+  int shown_percent = -1; /* by one thread at a time: the reporter while a frame renders, else this one */
+  const auto report_progress = [&](const double frame_done) {
+    const int percent = int(100.0 * (double(frame_index) + std::clamp(frame_done, 0.0, 1.0)) / frames.size());
     if (percent > shown_percent) {
       shown_percent = percent;
       printf("ALF_PROGRESS %d%%\n", percent);
       fflush(stdout);
     }
-  });
+  };
 
   for (const double frame : frames) {
     frame_index = &frame - frames.data();
@@ -1521,8 +1522,18 @@ int render(const Options &o)
       scene->enable_update_stats();
     }
     session->reset(session_params, buffer_params);
+    /* A background session calls no progress callback: the share of the frame is read twice a second meanwhile. */
+    std::atomic<bool> rendering = true;
+    std::thread reporter([&] {
+      while (rendering) {
+        report_progress(progress.get_progress());
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      }
+    });
     session->start();
     session->wait();
+    rendering = false;
+    reporter.join();
     if (o.stats && scene->update_stats) {
       printf("CYCLES_USD_RENDER_STATS frame %g\n%s\n", frame, scene->update_stats->full_report().c_str());
       scene->update_stats->clear();
@@ -1564,6 +1575,8 @@ int render(const Options &o)
     for (const string &file : written_files) {
       printf("CYCLES_USD_RENDER_OK %s\n", file.c_str());
     }
+    /* A written frame is its whole share: Cycles' own progress stops short of it (the last samples, the write). */
+    report_progress(1.0);
     fflush(stdout);
   }
   /* Destroyed in reverse order: the render index (its prims leave the scene), the delegate, then the session. */
