@@ -25,7 +25,6 @@ class DeviceScene;
 class Geometry;
 class InstanceGroup;
 class Object;
-class Shader;
 
 /* Per-element values of an object attribute (an instance primvar): `width` floats (1 to 4) per element. */
 struct InstanceAttribute {
@@ -146,10 +145,11 @@ class InstanceExpansion : public Procedural {
    * nested objects (Object::instance_root), every object's entry. Called by the object manager. */
   static void device_update(DeviceScene *dscene, Scene *scene);
 
-  /* A shader's emission turned on or off (Shader::emission_changed): when a nested object uses it, the object manager
-   * places the emitters of its placements again (Object::instance_light_offset), before the light manager reads
-   * them. Called by the shader compilers, which run before the object manager. */
-  static void tag_emission_changed(Scene *scene, Shader *shader);
+  /* Where each emissive nested object's emitters (one per placement) are in the light tree's table:
+   * Object::instance_light_offset and the kernel's object_instance light_offset. By the object manager with the
+   * instance tables, and by the light manager before it writes the emitters: a shader edit that turns emission on
+   * or off updates no object (USD Nodes plan 37 > A3: they were written before the table). */
+  static void device_update_emitters(DeviceScene *dscene, Scene *scene);
 
   /* Kernel features of the scene's instance arrays, before they are expanded (kernels load before procedurals
    * generate): INSTANCE_NESTING when the device may trace some nested, OBJECT_MOTION when an array moves. */

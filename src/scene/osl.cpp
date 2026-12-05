@@ -6,7 +6,6 @@
 
 #include "scene/background.h"
 #include "scene/camera.h"
-#include "scene/instance.h"
 #include "scene/light.h"
 #include "scene/osl.h"
 #include "scene/scene.h"
@@ -831,7 +830,6 @@ void OSLShaderManager::device_update_specific(Device *device,
     if (shader->emission_sampling != EMISSION_SAMPLING_NONE) {
       scene->light_manager->tag_update(scene, LightManager::SHADER_COMPILED);
     }
-    InstanceExpansion::tag_emission_changed(scene, shader);
 
     scene->osl_manager->tag_update();
   }

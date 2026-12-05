@@ -639,25 +639,38 @@ bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, Device
   return true;
 }
 
-void InstanceExpansion::tag_emission_changed(Scene *scene, Shader *shader)
+static bool emissive(const Object *object)
 {
-  if (!shader->emission_changed) {
-    return;
+  for (const Node *node : object->get_geometry()->get_used_shaders()) {
+    if (static_cast<const Shader *>(node)->emission_sampling != EMISSION_SAMPLING_NONE) {
+      return true;
+    }
   }
-  shader->emission_changed = false;
-  for (const Object *object : scene->objects) {
-    if (object->instance_root == nullptr || object->get_geometry() == nullptr) {
-      continue;
+  return false;
+}
+
+void InstanceExpansion::device_update_emitters(DeviceScene *dscene, Scene *scene)
+{
+  if (dscene->object_instance.size() < scene->objects.size()) {
+    return; /* no instance tables (no nested object) */
+  }
+  KernelObjectInstance *placed = dscene->object_instance.data();
+  size_t num_instance_lights = 0;
+  bool changed = false;
+  for (Object *object : scene->objects) {
+    int offset = -1;
+    if (object->instance_root && object->get_geometry() && emissive(object)) {
+      offset = int(num_instance_lights);
+      num_instance_lights += num_placements(object);
     }
-    for (const Node *node : object->get_geometry()->get_used_shaders()) {
-      if (node == shader) {
-        /* The instance tables only (InstanceExpansion::device_update, in the object manager's update): the geometry
-         * and its BVH are as they were. OBJECT_MODIFIED also rebuilt the BVH with the nested levels kept, which
-         * CUDA then traced out of bounds (an illegal address). */
-        scene->object_manager->tag_update(scene, ObjectManager::GEOMETRY_MANAGER);
-        return;
-      }
+    if (object->instance_light_offset != offset || placed[object->index].light_offset != offset) {
+      object->instance_light_offset = offset;
+      placed[object->index].light_offset = offset;
+      changed = true;
     }
+  }
+  if (changed) {
+    dscene->object_instance.copy_to_device();
   }
 }
 
@@ -680,7 +693,6 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   vector<float> dupli;
   vector<uint> placement_random_ids;
   object_instance[0] = {-1, 0, 0, -1, -1, {0, 0, 0}};
-  size_t num_instance_lights = 0;
   vector<Transform> inverse_transforms;
   vector<DecomposedTransform> motion;
   vector<KernelInstanceAttribute> attributes;
@@ -812,18 +824,9 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       levels[l - 1].stride = levels[l].stride * std::max(levels[l].count, 1u);
     }
     placed.num_levels = int(levels.size() - first);
-
-    /* An emissive one has an emitter per placement in the light tree. */
-    bool emissive = false;
-    for (const Node *node : object->get_geometry()->get_used_shaders()) {
-      emissive |= static_cast<const Shader *>(node)->emission_sampling != EMISSION_SAMPLING_NONE;
-    }
-    if (emissive) {
-      placed.light_offset = int(num_instance_lights);
-      object->instance_light_offset = int(num_instance_lights);
-      num_instance_lights += num_placements(object);
-    }
   }
+  /* An emissive one has an emitter per placement in the light tree. */
+  device_update_emitters(dscene, scene);
   dscene->object_instance.copy_to_device();
 
   /* Never empty: the kernel's arrays must exist. */
