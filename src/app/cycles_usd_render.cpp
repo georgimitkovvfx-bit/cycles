@@ -160,6 +160,8 @@ struct Layer {
   string exr;         /* Blender's pass name */
   string channels;    /* one letter per channel */
   string cycles_pass; /* the Cycles pass that holds it, when named differently */
+  float scale = 1.0f; /* the values times this, the background aside: depth from stage units to metres (USD Nodes plan
+                       * 37 > C8; Blender's Z pass is in metres) */
 };
 
 /* Writes the full image when it is done: the beauty as plain RGBA, or every pass as a Blender-style multilayer EXR
@@ -329,6 +331,11 @@ class LayerOutputDriver : public OutputDriver {
       const string &pass = layer.cycles_pass.empty() ? layer.pass : layer.cycles_pass;
       if (!tile.get_pass_pixels(pass, count, buffer.data())) {
         printf("CYCLES_USD_RENDER_NOTE no pixels for pass %s\n", layer.pass.c_str());
+      }
+      if (layer.scale != 1.0f) {
+        for (float &value : buffer) {
+          value = value < 1e9f ? value * layer.scale : value; /* the background stays far */
+        }
       }
       if (std::find(std::begin(kIdAovs), std::end(kIdAovs), layer.pass) != std::end(kIdAovs)) {
         for (float &value : buffer) {
@@ -1122,6 +1129,9 @@ int render(const Options &o)
       if (const auto known = kLayers.find(aov); var.source.empty() && known != kLayers.end()) {
         layer.exr = known->second.pass;
         layer.channels = known->second.channels;
+        if (layer.exr == "Depth") {
+          layer.scale = float(UsdGeomGetStageMetersPerUnit(stage));
+        }
       }
       else if (var.source.empty() && string_startswith(aov, "lightgroup_")) {
         layer.exr = "Combined_" + aov.substr(strlen("lightgroup_"));

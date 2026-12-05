@@ -218,6 +218,11 @@ string HdCyclesSession::GetPrimvar(const string &sourceName, const TfToken &sour
   return sourceType == "primvar" ? sourceName : string();
 }
 
+PassType HdCyclesSession::GetBindingPassType(const HdRenderPassAovBinding &aovBinding)
+{
+  return AovToPassType(aovBinding);
+}
+
 PassType HdCyclesSession::GetPassType(const TfToken &aovName)
 {
   const auto hydraAov = kAovToPass.find(aovName);

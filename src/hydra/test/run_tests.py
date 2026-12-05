@@ -880,6 +880,12 @@ def test_preview_shading(render):
     shaded = middle(render("depth_none", preview_shading_stage("none", depth=True), channel="Depth.Z"))
     preview = middle(render("depth_preview", preview_shading_stage("color", depth=True), channel="Depth.Z"))
     assert shaded > 0.0 and abs(preview - shaded) < 1e-3 * shaded, (preview, shaded)
+    # USD Nodes plan 37 › C8: the depth pass in metres, as Blender's Z (the app wrote stage units): the same numbers in
+    # a centimetre stage are a hundredth of the distance.
+    centimetres = preview_shading_stage("none", depth=True).replace("    metersPerUnit = 1\n",
+                                                                    "    metersPerUnit = 0.01\n", 1)
+    centi = middle(render("depth_centimetres", centimetres, channel="Depth.Z"))
+    assert abs(centi - 0.01 * shaded) < 1e-3 * shaded, (centi, shaded)
 
 
 def id_stage(aovs=()) -> str:

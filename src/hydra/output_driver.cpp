@@ -57,12 +57,12 @@ void HdCyclesOutputDriver::write_render_tile(const Tile &tile)
   }
 }
 
-void HdCyclesOutputDriver::convert_units(const TfToken &aovName,
+void HdCyclesOutputDriver::convert_units(const HdRenderPassAovBinding &aovBinding,
                                          float *data,
                                          const size_t num_pixels,
                                          const size_t channels) const
 {
-  if (aovName != HdAovTokens->depth || channels != 1) {
+  if (channels != 1 || HdCyclesSession::GetBindingPassType(aovBinding) != PASS_DEPTH) {
     return;
   }
   if (_renderParam->IsViewport() || _renderParam->GetDepthToWindow()) {
@@ -214,7 +214,7 @@ void HdCyclesOutputDriver::update_render_buffers(const Tile &tile, const bool fi
       {
         float *const data = static_cast<float *>(renderBuffer->Map());
         TF_VERIFY(tile.get_pass_pixels(passName, channels, data));
-        convert_units(aovBinding.aovName, data, tile.size.x * tile.size.y, channels);
+        convert_units(aovBinding, data, tile.size.x * tile.size.y, channels);
         if (isId) {
           for (size_t i = 0, count = channels * tile.size.x * tile.size.y; i < count; ++i) {
             data[i] -= 1.0f;
@@ -229,7 +229,7 @@ void HdCyclesOutputDriver::update_render_buffers(const Tile &tile, const bool fi
       else {
         pixels.resize(channels * tile.size.x * tile.size.y);
         if (tile.get_pass_pixels(passName, channels, pixels.data())) {
-          convert_units(aovBinding.aovName, pixels.data(), tile.size.x * tile.size.y, channels);
+          convert_units(aovBinding, pixels.data(), tile.size.x * tile.size.y, channels);
           if (!isId) {
             bakeNormals(aovBinding.aovName, pixels.data(), channels);
             bakeMargin(pixels.data(), channels);
