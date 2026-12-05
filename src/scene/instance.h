@@ -150,6 +150,9 @@ class InstanceExpansion : public Procedural {
    * instance tables, and by the light manager before it writes the emitters: a shader edit that turns emission on
    * or off updates no object (USD Nodes plan 37 > A3: they were written before the table). */
   static void device_update_emitters(DeviceScene *dscene, Scene *scene);
+  /* Whether an array is placed otherwise than it should be now (nested or expanded): the scene's conditions changed
+   * without the arrays (the light tree, OSL, a shader's emission or volume). The scene tags the procedural then. */
+  static bool nesting_changed(Scene *scene);
 
   /* Kernel features of the scene's instance arrays, before they are expanded (kernels load before procedurals
    * generate): INSTANCE_NESTING when the device may trace some nested, OBJECT_MOTION when an array moves. */
@@ -169,6 +172,8 @@ class InstanceExpansion : public Procedural {
                              size_t &used);
   static void place(Object *prototype, bool keep_color, const vector<Level> &chain, Object *object);
   bool subtree_modified(const InstanceArray *array) const;
+  /* Placed as one nested object (else expanded, or not placed yet). */
+  bool nested_now(const InstanceArray *array) const;
 
   /* Nested instancing (USD Nodes ADR 0082 › E2): whether the device traces instance arrays itself, and whether a root
    * array's chain is one it can trace (else its placements are made as objects). */

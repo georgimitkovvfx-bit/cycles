@@ -1349,6 +1349,62 @@ def test_many_prototypes_of_a_moving_instancer_between_frames(render):
     difference = abs(every - alone).max(axis=2)
     assert every.mean() > 0.01 and difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
         (every.mean(), difference.mean(), (difference > 0.02).mean())
+def test_nesting_follows_a_shader_turned_emissive_without_the_light_tree(render):
+    """USD Nodes plan 37 › D4: without the light tree emission cannot be nested (every triangle is listed), so leaves
+    that turn emissive on frame 2 are expanded then; the decision was not made again for unchanged arrays (stale
+    nesting: no light from them). Frame 2 after frame 1 is frame 2 alone."""
+    plain = 'color3f inputs:diffuseColor = (0.1, 0.9, 0.2)'
+    glow = plain + '\n            color3f inputs:emissiveColor.timeSamples = { 1: (0, 0, 0), 2: (0.5, 2, 0.5) }'
+    arrays = "custom bool cycles:instance_arrays = 1"
+    stage = nested_forest(True, False, False, False, False, False, False)
+    assert plain in stage and arrays in stage
+    stage = stage.replace(plain, glow, 1).replace(
+        arrays, arrays + "\n        custom bool cycles:integrator:use_light_tree = 0", 1)
+    both = render("no_tree_glow_both", stage, size=(96, 96), samples=16, frames="1-2")
+    alone = render("no_tree_glow_alone", stage, size=(96, 96), samples=16, frames="2")
+    assert abs(both.mean() - alone.mean()) < 0.02 * alone.mean(), (both.mean(), alone.mean())
+    # the glowing leaves expanded (6 objects), the trunks still one nested chain of 2
+    assert "placed 7 nested 1 (2 instances)" in render.output, render.output[-500:]
+
+
+def test_more_placements_than_cycles_can_index_fail(render):
+    """USD Nodes plan 37 › D3: the flattened placement index is an int: 50 000 × 50 000 = 2.5 billion placements
+    read as "not nested" or shaded another placement. Now the render fails with a reason."""
+    count = 50000
+    points = "[" + ", ".join(f"({i % 250}, {i // 250}, 0)" for i in range(count)) + "]"
+    indices = "[" + ", ".join("0" for _ in range(count)) + "]"
+    stage = (HEADER % 1) + f'''def Xform "world"
+{{
+    def PointInstancer "outer"
+    {{
+        rel prototypes = </world/outer/protos/inner>
+        int[] protoIndices = {indices}
+        point3f[] positions = {points}
+        def Scope "protos"
+        {{
+            def PointInstancer "inner"
+            {{
+                rel prototypes = </world/outer/protos/inner/protos/leaf>
+                int[] protoIndices = {indices}
+                point3f[] positions = {points}
+                def Scope "protos"
+                {{
+                    def Cube "leaf"
+                    {{
+                        double size = 0.1
+                    }}
+                }}
+            }}
+        }}
+    }}
+''' + camera(35, (0, -50, 0), (0, 0, 0)) + "}\n"
+    usd = render.folder / "too_many.usda"
+    usd.write_text(stage)
+    result = subprocess.run([render.path, str(usd), str(render.folder / "too_many.####.exr"), "--frames", "1",
+                             "--resolution", "16x16", "--samples", "1", "--camera", "/world/cam", "--device",
+                             render.device], capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode != 0 and "more than Cycles can index" in result.stdout + result.stderr, \
+        (result.returncode, result.stdout[-800:])
 
 
 def test_scattered_instanceable_assets_nest(render):
@@ -1750,15 +1806,19 @@ def Scope "Render"
     assert "CYCLES_USD_RENDER_SKIP" not in third.stdout and ids.is_file(), "a missing product renders the frame"
 
 
-TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material, test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
+TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material,
+         test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
-         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry, test_light_and_shadow_links,
-         test_implicit_cube_and_stage_units, test_catmull_rom_curve, test_preview_shading,
-         test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
+         test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry,
+         test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
+         test_preview_shading, test_id_aovs, test_instance_arrays, test_instance_arrays_between_frames,
          test_nested_placements_turned_emissive_between_frames,
-         test_many_prototypes_of_a_moving_instancer_between_frames, test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
-         test_embedded_stage_renders_as_the_delegate, test_render_products]
+         test_many_prototypes_of_a_moving_instancer_between_frames, test_scattered_instanceable_assets_nest,
+         test_shader_aovs, test_nested_volumes, test_instance_random_ids,
+         test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
+         test_more_placements_than_cycles_can_index_fail, test_embedded_stage_renders_as_the_delegate,
+         test_render_products]
 
 
 def main() -> int:

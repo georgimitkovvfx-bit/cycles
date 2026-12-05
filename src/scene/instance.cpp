@@ -15,9 +15,11 @@
 #include "util/hash.h"
 #include "util/set.h"
 #include "util/progress.h"
+#include "util/string.h"
 #include "util/tbb.h"
 
 #include <algorithm>
+#include <limits>
 #include <atomic>
 #include <cstring>
 #include <unordered_set>
@@ -192,7 +194,28 @@ bool InstanceExpansion::subtree_modified(const InstanceArray *array) const
   return false;
 }
 
-void InstanceExpansion::generate(Scene *scene, Progress & /*progress*/)
+bool InstanceExpansion::nested_now(const InstanceArray *array) const
+{
+  const auto found = placed_.find(array);
+  return found != placed_.end() && found->second.size() == 1 && found->second[0]->instance_root == array;
+}
+
+bool InstanceExpansion::nesting_changed(Scene *scene)
+{
+  const InstanceExpansion *expansion = find(scene);
+  if (!expansion || expansion->placed_.empty()) {
+    return false;
+  }
+  const bool nests = device_nests(scene);
+  for (const auto &[array, objects] : expansion->placed_) {
+    if (expansion->nested_now(array) != (nests && chain_nests(scene, array))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void InstanceExpansion::generate(Scene *scene, Progress &progress)
 {
   const bool nests = device_nests(scene);
   std::unordered_set<const InstanceArray *> inner;
@@ -212,13 +235,28 @@ void InstanceExpansion::generate(Scene *scene, Progress & /*progress*/)
   }
 
   for (const unique_ptr<InstanceArray> &array : arrays_) {
-    if (inner.count(array.get()) || !subtree_modified(array.get())) {
+    if (inner.count(array.get())) {
       continue;
+    }
+    /* Unmodified arrays too when the decision changed: the light tree turned off, OSL on, a shader made emissive or
+     * position-dependent (USD Nodes plan 37 > D4: the old nesting stayed, wrong light or volumes). */
+    const bool nest = nests && chain_nests(scene, array.get());
+    if (!subtree_modified(array.get()) && placed_.count(array.get()) && nested_now(array.get()) == nest) {
+      continue;
+    }
+    /* The kernel's flattened placement index is an int (KernelObjectInstance), an expanded object's index too
+     * (USD Nodes plan 37 > D3: past INT_MAX it read as "not nested" or shaded another placement). */
+    const size_t count = array->size() * placements_per_element(array.get());
+    if (count > size_t(std::numeric_limits<int>::max())) {
+      progress.set_error(string_printf("An instance array of %zu placements: more than Cycles can index (%d)",
+                                       count,
+                                       std::numeric_limits<int>::max()));
+      return;
     }
     vector<Object *> &made = placed_[array.get()];
 
     /* Nested: one object for the whole chain, which the kernel places (ADR 0082 › E2). */
-    if (nests && chain_nests(scene, array.get())) {
+    if (nest) {
       if (made.size() > 1) {
         scene->delete_nodes(std::set<Object *>(made.begin() + 1, made.end()), scene);
         made.resize(1);
@@ -241,7 +279,6 @@ void InstanceExpansion::generate(Scene *scene, Progress & /*progress*/)
 
     /* Every element of an array places the same objects: one slot range per element, filled in parallel. */
     const size_t per_element = placements_per_element(array.get());
-    const size_t count = array->size() * per_element;
     if (count < made.size()) {
       scene->delete_nodes(std::set<Object *>(made.begin() + count, made.end()), scene);
       made.resize(count);
