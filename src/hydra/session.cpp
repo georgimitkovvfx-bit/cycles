@@ -1034,13 +1034,20 @@ bool HdCyclesSession::SyncAovBindings(const HdRenderPassAovBindingVector &hostBi
       continue;
     }
     binding.aovSettings[TfToken("sourceName")] = VtValue(varName); /* a shader AOV of that name */
+    /* The active render settings' var first, else the first settings prim that has one of that name (USD Nodes
+     * plan 37 > C6: the first, active or not). */
+    const RenderSettingsAovs *found = nullptr;
+    const std::pair<string, TfToken> *source = nullptr;
     for (const auto &[path, settings] : _renderSettingsAovs) {
       const auto var = settings.vars.find(varName);
-      if (var != settings.vars.end()) {
-        binding.aovSettings[TfToken("sourceName")] = VtValue(var->second.first);
-        binding.aovSettings[TfToken("sourceType")] = VtValue(var->second.second);
-        break;
+      if (var != settings.vars.end() && (!found || (settings.active && !found->active))) {
+        found = &settings;
+        source = &var->second;
       }
+    }
+    if (source) {
+      binding.aovSettings[TfToken("sourceName")] = VtValue(source->first);
+      binding.aovSettings[TfToken("sourceType")] = VtValue(source->second);
     }
   }
   Scene *const scene = session->scene.get();
@@ -1259,6 +1266,12 @@ void HdCyclesSession::SetRenderSettingsAovs(const SdfPath &id,
                                             std::vector<TfToken> &&idAovs,
                                             std::map<string, std::pair<string, TfToken>> &&vars)
 {
+  const auto previous = _renderSettingsAovs.find(id);
+  if (previous == _renderSettingsAovs.end() ? !vars.empty() :
+                                              previous->second.vars != vars || previous->second.active != active)
+  {
+    varsChanged = true;
+  }
   if (primvarAovs.empty() && idAovs.empty() && vars.empty() && !active) {
     _renderSettingsAovs.erase(id);
   }

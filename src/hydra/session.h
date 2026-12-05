@@ -266,6 +266,9 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
     _bakeSourcesVersion = version;
   }
   std::atomic<bool> bakeChanged = false;
+  // Set when a render settings prim's vars changed (a sourceName edited), cleared when the render
+  // pass binds them again: bindings named by their var take the new source (USD Nodes plan 37 > C6)
+  std::atomic<bool> varsChanged = false;
   /* Bake margin in pixels (Blender's Extend margin). */
   std::atomic<int> bakeMargin = 16;
   /* Space of baked normals (BakeNormalSpace: 0 world, 1 object, 2 tangent). */
