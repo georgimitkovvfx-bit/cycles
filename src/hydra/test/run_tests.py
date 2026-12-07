@@ -2079,6 +2079,124 @@ def test_cycles_usd_render_for_a_farm(render):
         assert not image.exists() and not list(render.folder.glob(".interrupt*partial*"))
 
 
+def subset_instance_stage(arrays: bool) -> str:
+    """Three instances of a prototype of two faces in a row, seen from above under the white dome: the left face bound
+    through a GeomSubset to a matte whose diffuse colour is the per-instance primvar "tint", the right face through
+    another subset to a matte of another per-instance primvar, "shade". ``arrays``: cycles:instance_arrays."""
+    def matte(name: str, primvar: str) -> str:
+        return f"""    def Material "{name}"
+    {{
+        token outputs:surface.connect = </world/{name}/surface.outputs:surface>
+        def Shader "surface"
+        {{
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </world/{name}/tint.outputs:result>
+            float inputs:roughness = 1
+            int inputs:useSpecularWorkflow = 1
+            color3f inputs:specularColor = (0, 0, 0)
+            token outputs:surface
+        }}
+        def Shader "tint"
+        {{
+            uniform token info:id = "UsdPrimvarReader_float3"
+            token inputs:varname = "{primvar}"
+            float3 inputs:fallback = (1, 1, 1)
+            float3 outputs:result
+        }}
+    }}
+"""
+    def subset(name: str, face: int, material: str) -> str:
+        return f"""                def GeomSubset "{name}" (prepend apiSchemas = ["MaterialBindingAPI"])
+                {{
+                    uniform token elementType = "face"
+                    uniform token familyName = "materialBind"
+                    int[] indices = [{face}]
+                    rel material:binding = </world/{material}>
+                }}
+"""
+    return (HEADER % 1).replace("    metersPerUnit = 1\n", '    metersPerUnit = 1\n    renderSettingsPrimPath = '
+                                '"/Render/settings"\n', 1) + f'''def Xform "world"
+{{
+    def PointInstancer "row"
+    {{
+        rel prototypes = </world/row/protos/pair>
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(-4, 0, 0), (0, 0, 0), (4, 0, 0)]
+        color3f[] primvars:tint = [(0.8, 0.1, 0.1), (0.1, 0.8, 0.1), (0.1, 0.1, 0.8)] (interpolation = "vertex")
+        color3f[] primvars:shade = [(0.2, 0.2, 0.6), (0.6, 0.2, 0.2), (0.2, 0.6, 0.2)] (interpolation = "vertex")
+        def Scope "protos"
+        {{
+            def Mesh "pair"
+            {{
+                int[] faceVertexCounts = [4, 4]
+                int[] faceVertexIndices = [0, 1, 4, 3, 1, 2, 5, 4]
+                point3f[] points = [(-1.5, -1.5, 0), (0, -1.5, 0), (1.5, -1.5, 0), (-1.5, 1.5, 0), (0, 1.5, 0), (1.5, 1.5, 0)]
+                normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+                uniform token subdivisionScheme = "none"
+                uniform token subsetFamily:materialBind:familyType = "partition"
+{subset("left", 0, "full")}{subset("right", 1, "half")}            }}
+        }}
+    }}
+{matte("full", "tint")}{matte("half", "shade")}    def DomeLight "sky"
+    {{
+        float inputs:intensity = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 14)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        custom bool cycles:instance_arrays = {1 if arrays else 0}
+    }}
+}}
+'''
+
+
+def test_instance_primvars_through_material_subsets(render):
+    """USD Nodes plan 37 › D11: which instance primvars a prototype's shaders read was chosen before the shaders of its
+    material subsets were known: a shader bound through a GeomSubset read every instance primvar as 0 (black faces
+    here). Each face shows its instance's primvar (the left "tint", the right "shade"), placed by Cycles or as
+    objects."""
+    size = 96
+    tints = ((0.8, 0.1, 0.1), (0.1, 0.8, 0.1), (0.1, 0.1, 0.8))
+    shades = ((0.2, 0.2, 0.6), (0.6, 0.2, 0.2), (0.2, 0.6, 0.2))
+    for arrays in (False, True):
+        pixels = render(f"subset_primvars_{'arrays' if arrays else 'objects'}", subset_instance_stage(arrays),
+                        size=(size, size), samples=16)
+        wrong = {}
+        for i, x in enumerate((-4, 0, 4)):
+            for dx, expected in ((-0.75, tints[i]), (0.75, shades[i])):
+                column = round(((x + dx) / 7.2 + 1) * size / 2)
+                got = pixels[size // 2 - 2: size // 2 + 2, column - 2: column + 2].mean(axis=(0, 1))
+                if max(abs(float(g) - e) for g, e in zip(got, expected)) > 0.03:
+                    wrong[f"instance {i} {'left' if dx < 0 else 'right'}"] = ([round(float(g), 3) for g in got],
+                                                                             expected)
+        assert not wrong, f"arrays={arrays} (got, expected): {wrong}"
+
+
+def test_materialx_deep_chain(render):
+    """USD Nodes plan 37 › D12: the MaterialX translator recurses once per node of a chain with large frames; eight
+    chained mixes overflowed a Windows thread's 1 MB stack and killed the render. 200 chained mixes (each passing its
+    foreground on) render their first value."""
+    depth = 200
+    shaders = mtlx_node("m0", "ND_constant_color3", "color3f inputs:value = (0.42, 0.42, 0.42)", "color3")
+    for i in range(1, depth + 1):
+        shaders += mtlx_node(f"m{i}", "ND_mix_color3", f"color3f inputs:fg.connect = </world/mat/m{i - 1}.outputs:out>\n"
+                             "            color3f inputs:bg = (0, 0, 0)\n            float inputs:mix = 1", "color3")
+    value = float(render("mtlx_deep_chain", plane(unlit(shaders, f"/world/mat/m{depth}.outputs:out", "color3")))
+                  [16:32, 16:32, 0].mean())
+    assert abs(value - 0.42) < 0.01, value
+
+
 TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material,
          test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
@@ -2093,7 +2211,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_many_prototypes_of_a_moving_instancer_between_frames,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
          test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking,
-         test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames]
+         test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames,
+         test_instance_primvars_through_material_subsets, test_materialx_deep_chain]
 
 
 def main() -> int:
