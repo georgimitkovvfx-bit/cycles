@@ -2943,20 +2943,23 @@ mx::NodePtr FindTerminalNode(const mx::DocumentPtr &doc, const std::string &name
 /* HdMtlx writes a file input's authored path into the document (Storm resolves its textures on its
  * own), so a relative path ("./wood.png") was looked up in the working directory and rendered
  * Cycles' missing-image magenta. Hydra hands over the resolved path too: put it in its place
- * first. Houdini's paths are mostly absolute, Blender's (USD Nodes') relative. */
+ * first. Houdini's paths are mostly absolute, Blender's (USD Nodes') relative. The parameter keeps
+ * its color space: setting the value alone dropped it, so a relative normal map marked raw was
+ * decoded as sRGB. */
 void ResolveAssetPaths(HdDataSourceMaterialNetworkInterface &networkInterface)
 {
   for (const TfToken &node : networkInterface.GetNodeNames()) {
     for (const TfToken &param : networkInterface.GetAuthoredNodeParameterNames(node)) {
-      const VtValue value = networkInterface.GetNodeParameterValue(node, param);
-      if (!value.IsHolding<SdfAssetPath>()) {
+      HdMaterialNetworkInterface::NodeParamData data = networkInterface.GetNodeParameterData(
+          node, param);
+      if (!data.value.IsHolding<SdfAssetPath>()) {
         continue;
       }
-      const SdfAssetPath &path = value.UncheckedGet<SdfAssetPath>();
-      const std::string &resolved = path.GetResolvedPath();
+      const SdfAssetPath &path = data.value.UncheckedGet<SdfAssetPath>();
+      const std::string resolved = path.GetResolvedPath();
       if (!resolved.empty() && resolved != path.GetAssetPath()) {
-        networkInterface.SetNodeParameterValue(
-            node, param, VtValue(SdfAssetPath(resolved, resolved)));
+        data.value = VtValue(SdfAssetPath(resolved, resolved));
+        networkInterface.SetNodeParameterData(node, param, data);
       }
     }
   }

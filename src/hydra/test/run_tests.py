@@ -320,6 +320,15 @@ def test_materialx(render):
     assert abs(image - 0.428) < 0.03, image
 
 
+def test_materialx_relative_image_keeps_its_colour_space(render):
+    """A colour image at a relative path keeps its colorSpace when its path is resolved (it was dropped: a normal map
+    marked raw was decoded as sRGB, USD Nodes' plant assets). Shown unlit: raw 128 is 0.502, sRGB 128 would be 0.214."""
+    shaders = mtlx_node("img", "ND_image_color3", "asset inputs:file = @./grey128.png@ (colorSpace = \"raw\")", "color3")
+    value = float(render("mtlx_relative_raw", plane(unlit(shaders, "/world/mat/img.outputs:out", "color3")))
+                  [16:32, 16:32, 0].mean())
+    assert abs(value - 0.502) < 0.01, value
+
+
 def test_materialx_shader_named_as_material(render):
     """A surface shader named as its material (usdMtlx's looks: Materials/Bishop_B/Bishop_B, MaterialX's chess set):
     HdMtlx names the material node after the shader and renames the shader, the material node was taken for the
@@ -2197,7 +2206,8 @@ def test_materialx_deep_chain(render):
     assert abs(value - 0.42) < 0.01, value
 
 
-TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_shader_named_as_material,
+TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_materialx_relative_image_keeps_its_colour_space,
+         test_materialx_shader_named_as_material,
          test_materialx_bump, test_materialx_values, test_materialx_matrices, test_materialx_edfs_and_artistic_ior,
          test_materialx_layering_conserves_energy, test_materialx_sheen_is_conty_kulla,
          test_materialx_surface_over_interior, test_materialx_noise_is_materialx_noise,
