@@ -167,6 +167,26 @@ void InstanceExpansion::tag_update(Scene *scene)
   scene->procedural_manager->tag_update();
 }
 
+vector<Object *> InstanceExpansion::prototype_objects() const
+{
+  vector<Object *> objects;
+  unordered_set<const Object *> seen;
+  auto add = [&](Object *object) {
+    if (object && seen.insert(object).second) {
+      objects.push_back(object);
+    }
+  };
+  for (const unique_ptr<InstanceArray> &array : arrays_) {
+    add(array->object);
+  }
+  for (const unique_ptr<InstanceGroup> &group : groups_) {
+    for (const InstanceGroup::Member &member : group->objects) {
+      add(member.object);
+    }
+  }
+  return objects;
+}
+
 const vector<Object *> &InstanceExpansion::placements(const InstanceArray *array) const
 {
   const auto it = placed_.find(array);
