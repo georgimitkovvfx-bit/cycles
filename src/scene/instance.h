@@ -126,6 +126,11 @@ class InstanceExpansion : public Procedural {
   /* The scene objects made for an array placed at the top level (none for an array inside a group). */
   const vector<Object *> &placements(const InstanceArray *array) const;
 
+  /* Every array's prototype object and every group's members, once each: the objects outside scene->objects whose
+   * settings the placements copy. For a host that sets object settings after its own sync (Blender's light links into
+   * USD proxies, USD Nodes plan 37 > D6); a change to one is picked up by the next expansion. */
+  vector<Object *> prototype_objects() const;
+
   void generate(Scene *scene, Progress &progress) override;
 
   /* A nested object's bounds in world space (Object::compute_bounds); with `element_bounds`, also each level's elements'
