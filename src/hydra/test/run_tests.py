@@ -2032,6 +2032,52 @@ def Scope "Render"
 '''
 
 
+def test_path_maps_for_a_mixed_farm(render):
+    """USD Nodes plan 38 › E: a job written on one machine (its project at P:/__farm_project__, a path that exists
+    nowhere) renders where the project is elsewhere — --path-map, either slash and letter case, --path-map-file, the
+    CYCLES_USD_PATH_MAP environment variable; ${NAME} in an asset path; --search-path. Without a map it cannot find
+    the camera's layer and fails. The asset's texture, relative to it, resolves where it was mapped to."""
+    import json
+
+    project = render.folder / "pm_project"
+    project.mkdir(exist_ok=True)
+    (project / "pm_grey.png").write_bytes((render.folder / "grey128.png").read_bytes())  # only here: anchored right
+    textured = PREVIEW % {"diffuse": "color3f inputs:diffuseColor.connect = </world/mat/texture.outputs:rgb>",
+                          "color_space": 'token inputs:sourceColorSpace = "raw"'}
+    (project / "plane.usda").write_text(plane(textured.replace("@./grey128.png@", "@./pm_grey.png@")))
+    (project / "searched.usda").write_text((project / "plane.usda").read_text())
+    here = project.as_posix()
+
+    def shot(layer: str) -> str:
+        return f'#usda 1.0\n(\n    subLayers = [@{layer}@]\n    defaultPrim = "world"\n    upAxis = "Z"\n' \
+               f'    metersPerUnit = 1\n)\n'
+
+    stage = shot("P:/__farm_project__/plane.usda")
+    try:
+        render("pm_none", stage)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("without a map the layer cannot be found (no camera, no image)")
+    values = {
+        "map": middle(render("pm_map", stage, extra=("--path-map", f"P:/__farm_project__={here}"))),
+        "case": middle(render("pm_case", stage, extra=("--path-map", f"p:\\__FARM_project__\\={here}"))),
+    }
+    map_file = render.folder / "pm_map.json"
+    map_file.write_text(json.dumps({"P:/__farm_project__": here, "P:/": "/nowhere"}))
+    values["file"] = middle(render("pm_file", stage, extra=("--path-map-file", str(map_file))))
+    os.environ["CYCLES_USD_PATH_MAP"] = f"P:/__farm_project__={here}\n"
+    os.environ["CYCLES_TEST_PROJECT"] = here
+    try:
+        values["environment"] = middle(render("pm_env", stage))
+        values["variable"] = middle(render("pm_var", shot("${CYCLES_TEST_PROJECT}/plane.usda")))
+    finally:
+        del os.environ["CYCLES_USD_PATH_MAP"], os.environ["CYCLES_TEST_PROJECT"]
+    values["search"] = middle(render("pm_search", shot("searched.usda"), extra=("--search-path", here)))
+    for name, value in values.items():
+        assert abs(value - 0.5) < 0.03, (name, value)  # raw 128 through the mapped asset's own texture
+
+
 def test_cycles_usd_render_for_a_farm(render):
     """What a farm manager relies on (USD Nodes plan 37 › A4, C4, C5, C12; plan 38 › C): a frame above 2048² is
     written (tiling lost it); products keep their passes beside a PNG image; a product that can have nothing fails
@@ -2217,6 +2263,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_path_maps_for_a_mixed_farm,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,

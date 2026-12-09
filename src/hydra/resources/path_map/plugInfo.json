@@ -1,0 +1,20 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "Types": {
+                    "CyclesPathMapResolver": {
+                        "bases": [
+                            "ArResolver"
+                        ]
+                    }
+                }
+            },
+            "LibraryPath": "@PLUG_INFO_PATH_MAP_LIBRARY_PATH@",
+            "Name": "arCyclesPathMap",
+            "ResourcePath": ".",
+            "Root": ".",
+            "Type": "library"
+        }
+    ]
+}

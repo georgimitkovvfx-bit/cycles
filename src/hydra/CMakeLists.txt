@@ -327,6 +327,29 @@ if(WITH_CYCLES_HYDRA_RENDER_DELEGATE)
   endif()
 
 
+  # The path-map resolver (path_map_resolver.cpp, USD Nodes plan 38 > E): USD's default resolver with cycles_usd_render's
+  # path maps and ${NAME} variables. In a folder of its own, with its plugInfo beside it, outside every "*/resources/"
+  # glob: only cycles_usd_render registers it, so Blender and Houdini, which load the delegate's plugins, never get it.
+  set(PathMapName arCyclesPathMap)
+  add_library(${PathMapName} SHARED path_map.h path_map_resolver.cpp)
+  set_target_properties(${PathMapName}
+    PROPERTIES PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/path_map
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/path_map
+  )
+  target_compile_definitions(${PathMapName}
+    PRIVATE
+    MFB_PACKAGE_NAME=${PathMapName}
+    MFB_ALT_PACKAGE_NAME=${PathMapName}
+    $<$<CXX_COMPILER_ID:MSVC>:NOMINMAX=1>
+  )
+  target_link_libraries(${PathMapName} PRIVATE bf::dependencies::optional::usd)
+  if(PYTHON_INCLUDE_DIR)
+    target_include_directories(${PathMapName} SYSTEM PRIVATE ${PYTHON_INCLUDE_DIR})
+  endif()
+  set(PLUG_INFO_PATH_MAP_LIBRARY_PATH "${PathMapName}${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  configure_file(resources/path_map/plugInfo.json ${CMAKE_CURRENT_BINARY_DIR}/path_map/plugInfo.json @ONLY)
+
   if(WITH_CYCLES_BLENDER)
     # Install inside add-on
     set(CYCLES_HYDRA_INSTALL_PATH ${CYCLES_INSTALL_PATH}/hydra)
@@ -346,6 +369,9 @@ if(WITH_CYCLES_HYDRA_RENDER_DELEGATE)
     else()
       set(_hydra_lib_rpath "$ORIGIN/../lib")
     endif()
+    string(REPLACE "$ORIGIN/" "$ORIGIN/../" _path_map_rpath "${_hydra_lib_rpath}")  # one folder deeper: path_map/
+    set_target_properties(${PathMapName} PROPERTIES BUILD_RPATH "${_path_map_rpath}")
+    unset(_path_map_rpath)
     foreach(_hydra_target ${HdCyclesPluginName} ${HdCyclesImagingName} ${SdrCyclesName})
       get_target_property(_hydra_build_rpath ${_hydra_target} BUILD_RPATH)
       if(NOT _hydra_build_rpath)
@@ -358,6 +384,8 @@ if(WITH_CYCLES_HYDRA_RENDER_DELEGATE)
     unset(_hydra_build_rpath)
   endif()
 
+  delayed_install("" $<TARGET_FILE:${PathMapName}> ${CYCLES_HYDRA_INSTALL_PATH}/path_map)
+  delayed_install("${CMAKE_CURRENT_BINARY_DIR}/path_map" "plugInfo.json" ${CYCLES_HYDRA_INSTALL_PATH}/path_map)
   if(HOUDINI_FOUND)
     delayed_install("${CMAKE_CURRENT_SOURCE_DIR}" "plugInfo.json" ${CYCLES_HYDRA_INSTALL_PATH}/usd_plugins)
     delayed_install("" $<TARGET_FILE:${HdCyclesPluginName}> ${CYCLES_HYDRA_INSTALL_PATH}/usd)

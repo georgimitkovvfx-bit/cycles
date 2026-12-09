@@ -13,6 +13,7 @@
 
 #include "device/device.h"
 #include "hydra/camera.h"
+#include "hydra/path_map.h"
 #include "hydra/cube_normals_scene_index.h"
 #include "hydra/render_delegate.h"
 #include "hydra/resync_scene_index.h"
@@ -39,7 +40,10 @@
 #  include <OpenColorIO/OpenColorIO.h>
 #endif
 
+#include <pxr/base/js/json.h>
 #include <pxr/base/plug/registry.h>
+#include <pxr/usd/ar/defaultResolver.h>
+#include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/sdr/shaderNode.h>
 #include <pxr/usd/sdr/shaderProperty.h>
@@ -93,6 +97,8 @@
 #include <unordered_map>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <thread>
 
 HDCYCLES_NAMESPACE_OPEN_SCOPE
@@ -665,6 +671,11 @@ struct Options {
   bool shaders = false;
   bool embedded = false; /* test: the stage's prims through HdCyclesStageScene */
   DisplayImage display; /* for .png / .jpg images */
+  /* Mixed farms (USD Nodes plan 38 > E): the start of a path where the job was made → its start on this machine, for
+   * every asset path in the files (the resolver), the stage, the image and the products. CYCLES_USD_PATH_MAP's
+   * first, then --path-map-file's, then --path-map's; the longest matching start wins. */
+  path_map::Map path_map;
+  vector<string> search_paths; /* for search-path assets (`@asset.usd@`), before PXR_AR_DEFAULT_SEARCH_PATH's */
 };
 
 long peak_mb()
@@ -776,6 +787,7 @@ void usage()
       "         [--texture-cache off|on|auto] [--texture-cache-path DIR] [--texture-limit PIXELS]\n"
       "         [--skip-existing] [--prepare-textures] [--stats] [--cycles-defaults]\n"
       "         [--display sRGB] [--view AgX] [--look None] [--exposure 0] [--gamma 1] [--dither 1] [--quality 90]\n"
+      "         [--path-map FROM=TO] [--path-map-file FILE.json] [--search-path DIR]\n"
       "  image               .exr: linear, with the stage's passes; .png / .jpg: the beauty through Blender's colour\n"
       "                      management (--display / --view / --look / --exposure / --gamma, as Render > Color\n"
       "                      Management; --dither as Render > Output > Dither; --quality for JPEG)\n"
@@ -789,14 +801,57 @@ void usage()
       "  --stats             print Cycles' scene update times per frame (where the time goes)\n"
       "  --cycles-defaults   Cycles' own integrator defaults, not Blender's (bounces, filter glossy, adaptive)\n"
       "  --shaders           print Cycles' shader nodes in USD's shader registry (Sdr) as JSON, and exit\n"
+      "  --path-map FROM=TO  a path starting with FROM starts with TO here (repeatable; X:/proj=/mnt/proj): every asset\n"
+      "                      path in the files, the stage, the image and the products; either slash, any letter case,\n"
+      "                      the longest FROM wins. Also from CYCLES_USD_PATH_MAP (FROM=TO lines). ${NAME} in an asset\n"
+      "                      path is the environment variable NAME\n"
+      "  --path-map-file F   the same as JSON: {\"FROM\": \"TO\", ...} or [[\"FROM\", \"TO\"], ...]\n"
+      "  --search-path DIR   where search-path assets (@asset.usd@) are looked for (repeatable)\n"
       "exit codes: 0 every image written, 1 a frame failed, 2 usage, 3 the stage cannot be read, 4 no device or out\n"
       "of memory, 130 interrupted. Progress: 'ALF_PROGRESS n%%' lines; images are written whole or not at all.\n");
   exit(EXIT_USAGE);
 }
 
+/* --path-map-file: {"FROM": "TO", ...} or [["FROM", "TO"], ...]. */
+void read_path_map_file(const string &file, path_map::Map &map)
+{
+  std::ifstream stream(file);
+  std::stringstream text;
+  text << stream.rdbuf();
+  JsParseError error;
+  const JsValue json = JsParseString(text.str(), &error);
+  if (!stream || json.IsNull()) {
+    fail("--path-map-file " + file + ": not a JSON file (" + error.reason + ")", EXIT_USAGE);
+  }
+  if (json.IsObject()) {
+    for (const auto &[from, to] : json.GetJsObject()) {
+      if (!to.IsString()) {
+        fail("--path-map-file " + file + ": the value of \"" + from + "\" is not a path", EXIT_USAGE);
+      }
+      map.emplace_back(from, to.GetString());
+    }
+    return;
+  }
+  if (json.IsArray()) {
+    for (const JsValue &pair : json.GetJsArray()) {
+      if (!pair.IsArray() || pair.GetJsArray().size() != 2 || !pair.GetJsArray()[0].IsString() ||
+          !pair.GetJsArray()[1].IsString())
+      {
+        fail("--path-map-file " + file + ": every entry must be [\"FROM\", \"TO\"]", EXIT_USAGE);
+      }
+      map.emplace_back(pair.GetJsArray()[0].GetString(), pair.GetJsArray()[1].GetString());
+    }
+    return;
+  }
+  fail("--path-map-file " + file + ": an object or a list of pairs", EXIT_USAGE);
+}
+
 Options parse(int argc, const char **argv)
 {
   Options o;
+  if (const char *inherited = getenv(path_map::ENV)) {
+    o.path_map = path_map::parse(inherited);
+  }
   vector<string> positional;
   for (int i = 1; i < argc; i++) {
     const string arg = argv[i];
@@ -884,6 +939,19 @@ Options parse(int argc, const char **argv)
     else if (arg == "--quality") {
       o.display.quality = std::stoi(value());
     }
+    else if (arg == "--path-map") {
+      const path_map::Map map = path_map::parse(value());
+      if (map.empty()) {
+        usage();
+      }
+      o.path_map.insert(o.path_map.end(), map.begin(), map.end());
+    }
+    else if (arg == "--path-map-file") {
+      read_path_map_file(value(), o.path_map);
+    }
+    else if (arg == "--search-path") {
+      o.search_paths.push_back(value());
+    }
     else if (arg == "-h" || arg == "--help") {
       usage();
     }
@@ -897,8 +965,8 @@ Options parse(int argc, const char **argv)
   if (positional.size() != 2 && !(o.products && positional.size() == 1)) {
     usage();
   }
-  o.usd = positional[0];
-  o.image = positional.size() > 1 ? positional[1] : "";
+  o.usd = path_map::apply(o.path_map, positional[0]);
+  o.image = positional.size() > 1 ? path_map::apply(o.path_map, positional[1]) : "";
   return o;
 }
 
@@ -1017,6 +1085,7 @@ struct Layout {
   std::vector<std::string> usd_plugins;
   std::filesystem::path sdr;
   std::filesystem::path ocio;
+  std::filesystem::path path_map; /* the path-map resolver's plugin (hydra/path_map_resolver.cpp) */
 };
 
 /* Two installs. hdcycles-blender's add-on: the executable in <plugin>/bin, Cycles' resources in
@@ -1040,6 +1109,7 @@ Layout find_layout()
       }
       found.sdr = cycles / "hydra" / "sdrCycles" / "resources";
       found.ocio = entry.path() / "datafiles" / "colormanagement" / "config.ocio";
+      found.path_map = cycles / "hydra" / "path_map";
       return found;
     }
   }
@@ -1052,6 +1122,11 @@ Layout find_layout()
   found.usd_plugins = {(plugin / "usd").string(), (plugin / "usd_plugins").string()};
   found.sdr = plugin / "hydra" / "sdrCycles" / "resources";
   found.ocio = plugin / "colormanagement" / "config.ocio";
+  for (const std::filesystem::path &candidate : {plugin / "hydra" / "path_map", plugin / "path_map"}) {
+    if (found.path_map.empty() || std::filesystem::exists(candidate / "plugInfo.json")) {
+      found.path_map = candidate;
+    }
+  }
   return found;
 }
 
@@ -1081,6 +1156,18 @@ int render(const Options &o)
   /* Cycles' shader registry (Sdr, hydra/registry.h): the delegate is linked in, its plugin folder not registered. */
   if (std::filesystem::exists(layout.sdr)) {
     PlugRegistry::GetInstance().RegisterPlugins(layout.sdr.string());
+  }
+  /* Path maps and ${NAME} in every asset path (USD Nodes plan 38 > E): our resolver, chosen before USD makes one. */
+  set_env(path_map::ENV, path_map::format(o.path_map));
+  if (std::filesystem::exists(layout.path_map / "plugInfo.json")) {
+    PlugRegistry::GetInstance().RegisterPlugins(layout.path_map.string());
+    ArSetPreferredResolver("CyclesPathMapResolver");
+  }
+  else if (!o.path_map.empty()) {
+    fail("--path-map: the path-map resolver is not installed (" + layout.path_map.string() + ")", EXIT_USAGE);
+  }
+  if (!o.search_paths.empty()) {
+    ArDefaultResolver::SetDefaultSearchPath(o.search_paths);
   }
   if (o.shaders) {
     print_shaders();
@@ -1230,7 +1317,10 @@ int render(const Options &o)
   vector<Layer> layers;
   bool multilayer = false;
   vector<StageVar> aovs = stage_vars(stage, settings);
-  const vector<ProductSpec> products = o.products ? stage_products(stage, settings) : vector<ProductSpec>();
+  vector<ProductSpec> products = o.products ? stage_products(stage, settings) : vector<ProductSpec>();
+  for (ProductSpec &product : products) {
+    product.name = path_map::apply(o.path_map, product.name);
+  }
   if (o.products && products.empty()) {
     fail("--products: the stage's render settings have no RenderProduct with a productName", EXIT_USAGE);
   }
