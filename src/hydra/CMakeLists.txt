@@ -343,7 +343,9 @@ if(WITH_CYCLES_HYDRA_RENDER_DELEGATE)
     MFB_ALT_PACKAGE_NAME=${PathMapName}
     $<$<CXX_COMPILER_ID:MSVC>:NOMINMAX=1>
   )
-  target_link_libraries(${PathMapName} PRIVATE bf::dependencies::optional::usd)
+  # USD's include folder named as for hdCyclesImaging: the usd target carries none in the Houdini build.
+  target_include_directories(${PathMapName} SYSTEM PRIVATE ${USD_INCLUDE_DIR})
+  target_link_libraries(${PathMapName} PRIVATE bf::dependencies::optional::tbb bf::dependencies::optional::usd)
   if(PYTHON_INCLUDE_DIR)
     target_include_directories(${PathMapName} SYSTEM PRIVATE ${PYTHON_INCLUDE_DIR})
   endif()
