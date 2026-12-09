@@ -676,6 +676,7 @@ struct Options {
    * first, then --path-map-file's, then --path-map's; the longest matching start wins. */
   path_map::Map path_map;
   vector<string> search_paths; /* for search-path assets (`@asset.usd@`), before PXR_AR_DEFAULT_SEARCH_PATH's */
+  bool self_test = false;      /* check this machine and exit (USD Nodes plan 38 > F) */
 };
 
 long peak_mb()
@@ -807,6 +808,9 @@ void usage()
       "                      path is the environment variable NAME\n"
       "  --path-map-file F   the same as JSON: {\"FROM\": \"TO\", ...} or [[\"FROM\", \"TO\"], ...]\n"
       "  --search-path DIR   where search-path assets (@asset.usd@) are looked for (repeatable)\n"
+      "  --self-test         check this machine and exit: the program's plugins, shader registry, path-map resolver\n"
+      "                      and colour management, then a built-in stage rendered on every device (UsdPreviewSurface\n"
+      "                      and MaterialX, 0.5 each); a 'SELF_TEST <check> OK|FAIL' line per check, exit 0 or 1\n"
       "exit codes: 0 every image written, 1 a frame failed, 2 usage, 3 the stage cannot be read, 4 no device or out\n"
       "of memory, 130 interrupted. Progress: 'ALF_PROGRESS n%%' lines; images are written whole or not at all.\n");
   exit(EXIT_USAGE);
@@ -952,6 +956,9 @@ Options parse(int argc, const char **argv)
     else if (arg == "--search-path") {
       o.search_paths.push_back(value());
     }
+    else if (arg == "--self-test") {
+      o.self_test = true;
+    }
     else if (arg == "-h" || arg == "--help") {
       usage();
     }
@@ -959,7 +966,7 @@ Options parse(int argc, const char **argv)
       positional.push_back(arg);
     }
   }
-  if (o.shaders && positional.empty()) {
+  if ((o.shaders || o.self_test) && positional.empty()) {
     return o;
   }
   if (positional.size() != 2 && !(o.products && positional.size() == 1)) {
@@ -1059,7 +1066,7 @@ SdfPath choose_camera(const UsdStageRefPtr &stage, const UsdRenderSettings &sett
 }
 
 /* The executable's folder. */
-std::filesystem::path executable_folder()
+std::filesystem::path executable_path()
 {
 #ifdef _WIN32
   wchar_t buffer[32768];
@@ -1075,7 +1082,12 @@ std::filesystem::path executable_folder()
   }
   buffer[length] = '\0';
 #endif
-  return std::filesystem::path(buffer).parent_path();
+  return std::filesystem::path(buffer);
+}
+
+std::filesystem::path executable_folder()
+{
+  return executable_path().parent_path();
 }
 
 /* Where Cycles' resources, USD's plugins, Cycles' shader registry and the colour management are. */
@@ -1130,6 +1142,187 @@ Layout find_layout()
   return found;
 }
 
+/* --self-test's stage: the left half a UsdPreviewSurface, the right half MaterialX's OpenPBR (its preview surface
+ * 0.05, so a renderer without MaterialX shows), both 0.5 under a white dome of intensity 1 — 0.5 each, by physics. */
+const char *SELF_TEST_STAGE = R"(#usda 1.0
+(
+    defaultPrim = "world"
+    upAxis = "Z"
+    metersPerUnit = 1
+)
+def Xform "world"
+{
+    def Mesh "preview" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        point3f[] points = [(-500,-500,0),(0,-500,0),(0,500,0),(-500,500,0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0,1,2,3]
+        normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1)] (interpolation = "vertex")
+        rel material:binding = </world/grey>
+    }
+    def Mesh "materialx" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        point3f[] points = [(0,-500,0),(500,-500,0),(500,500,0),(0,500,0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0,1,2,3]
+        normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1)] (interpolation = "vertex")
+        rel material:binding = </world/pbr>
+    }
+    def Material "grey"
+    {
+        token outputs:surface.connect = </world/grey/surface.outputs:surface>
+        def Shader "surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+            float inputs:roughness = 1
+            int inputs:useSpecularWorkflow = 1
+            color3f inputs:specularColor = (0, 0, 0)
+            token outputs:surface
+        }
+    }
+    def Material "pbr"
+    {
+        token outputs:mtlx:surface.connect = </world/pbr/open_pbr.outputs:out>
+        token outputs:surface.connect = </world/pbr/preview.outputs:surface>
+        def Shader "open_pbr"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.5, 0.5, 0.5)
+            float inputs:specular_weight = 0
+            token outputs:out
+        }
+        def Shader "preview"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.05, 0.05, 0.05)
+            token outputs:surface
+        }
+    }
+    def DomeLight "sky"
+    {
+        float inputs:intensity = 1
+    }
+    def Camera "cam"
+    {
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)";
+
+/* A command for std::system: the program, its arguments, its output into `log`. */
+string self_test_command(const vector<string> &args, const std::filesystem::path &log)
+{
+  string command;
+  for (const string &arg : args) {
+    command += "\"" + arg + "\" ";
+  }
+  command += "> \"" + log.string() + "\" 2>&1";
+#ifdef _WIN32
+  return "\"" + command + "\""; /* cmd /c strips the outer quotes */
+#else
+  return command;
+#endif
+}
+
+/* The mean of channel 0 over columns [x0, x1) and rows [y0, y1) of an image; -1 when it cannot be read. */
+float self_test_mean(const std::filesystem::path &image, const int x0, const int x1, const int y0, const int y1)
+{
+  std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(image.string());
+  if (!in) {
+    return -1.0f;
+  }
+  const OIIO::ImageSpec &spec = in->spec();
+  std::vector<float> pixels(size_t(spec.width) * spec.height * spec.nchannels);
+  if (!in->read_image(0, 0, 0, spec.nchannels, OIIO::TypeDesc::FLOAT, pixels.data())) {
+    return -1.0f;
+  }
+  double sum = 0.0;
+  int count = 0;
+  for (int y = y0; y < std::min(y1, spec.height); y++) {
+    for (int x = x0; x < std::min(x1, spec.width); x++) {
+      sum += pixels[(size_t(y) * spec.width + x) * spec.nchannels];
+      count++;
+    }
+  }
+  return count ? float(sum / count) : -1.0f;
+}
+
+/* --self-test (USD Nodes plan 38 > F): what a render wrangler runs first on a new machine. */
+int self_test(const Layout &layout)
+{
+  vector<string> failed;
+  auto report = [&](const string &check, const bool ok, const string &detail) {
+    printf("SELF_TEST %s %s %s\n", check.c_str(), ok ? "OK" : "FAIL", detail.c_str());
+    fflush(stdout);
+    if (!ok) {
+      failed.push_back(check);
+    }
+  };
+  report("resources", std::filesystem::exists(layout.resources), layout.resources.string());
+  bool plugins = !layout.usd_plugins.empty();
+  for (const string &folder : layout.usd_plugins) {
+    plugins = plugins && std::filesystem::exists(folder);
+  }
+  report("usd-plugins", plugins, layout.usd_plugins.empty() ? "none found" : layout.usd_plugins.front());
+  const size_t nodes = SdrRegistry::GetInstance().GetShaderNodeIdentifiers(TfToken("cycles")).size();
+  report("shader-registry", nodes > 0, std::to_string(nodes) + " Cycles nodes");
+  report("path-map", std::filesystem::exists(layout.path_map / "plugInfo.json"), layout.path_map.string());
+  const char *ocio = getenv("OCIO");
+  report("colour-management", ocio && std::filesystem::exists(ocio), ocio ? ocio : "OCIO not set");
+
+  std::error_code error;
+  const std::filesystem::path folder = std::filesystem::temp_directory_path(error) /
+                                       ("cycles_usd_render_self_test_" + std::to_string(time_dt()).substr(0, 10));
+  std::filesystem::create_directories(folder, error);
+  const std::filesystem::path stage = folder / "self_test.usda";
+  {
+    std::ofstream file(stage);
+    file << SELF_TEST_STAGE;
+  }
+  vector<string> devices = {"CPU"};
+  for (const auto &[name, mask] : {std::pair<const char *, uint>{"CUDA", DEVICE_MASK_CUDA},
+                                   std::pair<const char *, uint>{"OPTIX", DEVICE_MASK_OPTIX}})
+  {
+    if (!Device::available_devices(mask).empty()) {
+      devices.push_back(name);
+    }
+  }
+  for (const string &device : devices) {
+    const std::filesystem::path image = folder / ("self_test_" + device + ".exr");
+    const std::filesystem::path log = folder / ("self_test_" + device + ".log");
+    const double started = time_dt();
+    /* A process per device: a GPU that crashes or cannot load its kernels fails its own line only. */
+    const int code = std::system(self_test_command({executable_path().string(), stage.string(), image.string(),
+                                                     "--resolution", "32x32", "--samples", "32", "--camera",
+                                                     "/world/cam", "--device", device},
+                                                    log)
+                                     .c_str());
+    const float preview = self_test_mean(image, 2, 12, 8, 24), materialx = self_test_mean(image, 20, 30, 8, 24);
+    const bool ok = code == 0 && std::abs(preview - 0.5f) < 0.05f && std::abs(materialx - 0.5f) < 0.05f;
+    char detail[256];
+    snprintf(detail, sizeof(detail), "UsdPreviewSurface %.3f, MaterialX %.3f (0.5 each), %.1f s%s", preview,
+             materialx, time_dt() - started, code == 0 ? "" : (" - exit " + std::to_string(code)).c_str());
+    report("render:" + device, ok, detail + (ok ? string() : ", log: " + log.string()));
+  }
+  if (failed.empty()) {
+    std::filesystem::remove_all(folder, error);
+    printf("SELF_TEST OK\n");
+    return EXIT_WRITTEN;
+  }
+  string names;
+  for (const string &name : failed) {
+    names += (names.empty() ? "" : ", ") + name;
+  }
+  printf("SELF_TEST FAILED: %s\n", names.c_str());
+  return EXIT_FRAME;
+}
+
 int render(const Options &o)
 {
   const double started = time_dt();
@@ -1172,6 +1365,9 @@ int render(const Options &o)
   if (o.shaders) {
     print_shaders();
     return 0;
+  }
+  if (o.self_test) {
+    return self_test(layout);
   }
   const bool display_image = is_display_image(o.image);
   DisplayImage display = o.display;

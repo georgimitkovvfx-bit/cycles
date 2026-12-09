@@ -2078,6 +2078,18 @@ def test_path_maps_for_a_mixed_farm(render):
         assert abs(value - 0.5) < 0.03, (name, value)  # raw 128 through the mapped asset's own texture
 
 
+def test_self_test(render):
+    """USD Nodes plan 38 › F: --self-test checks the install (plugins, shader registry, path-map resolver, colour
+    management) and renders its built-in stage on every device of the machine — UsdPreviewSurface and MaterialX, 0.5
+    each — with a SELF_TEST line per check and exit 0."""
+    result = subprocess.run([render.path, "--self-test"], capture_output=True, text=True, timeout=900, check=False)
+    lines = [line for line in result.stdout.splitlines() if line.startswith("SELF_TEST")]
+    assert result.returncode == 0 and lines[-1] == "SELF_TEST OK", result.stdout[-3000:]
+    checks = {line.split()[1]: line.split()[2] for line in lines[:-1]}
+    for check in ("resources", "usd-plugins", "shader-registry", "path-map", "colour-management", "render:CPU"):
+        assert checks.get(check) == "OK", (check, lines)
+
+
 def test_cycles_usd_render_for_a_farm(render):
     """What a farm manager relies on (USD Nodes plan 37 › A4, C4, C5, C12; plan 38 › C): a frame above 2048² is
     written (tiling lost it); products keep their passes beside a PNG image; a product that can have nothing fails
@@ -2263,7 +2275,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,
-         test_path_maps_for_a_mixed_farm,
+         test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
