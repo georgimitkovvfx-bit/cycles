@@ -1167,7 +1167,7 @@ int render(const Options &o)
     fail("--path-map: the path-map resolver is not installed (" + layout.path_map.string() + ")", EXIT_USAGE);
   }
   if (!o.search_paths.empty()) {
-    ArDefaultResolver::SetDefaultSearchPath(o.search_paths);
+    ArDefaultResolver::SetDefaultSearchPath(std::vector<std::string>(o.search_paths.begin(), o.search_paths.end()));
   }
   if (o.shaders) {
     print_shaders();
