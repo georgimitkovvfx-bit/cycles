@@ -1269,6 +1269,38 @@ def test_instance_arrays(render):
             (name, difference.mean(), (difference > 0.02).mean())
 
 
+def test_instance_arrays_turning_fast(render):
+    """Plan 37 › D7 (USD Nodes), a guard: the trees turn 170° over the shutter, their leaves far out. The kernel
+    interpolates a nested element's rotation between its keys (a slerp: an even turn) while the placements' bounds
+    are the boxes at the keys, which the sweep leaves — the review expected the leaves clipped there on CUDA. They are
+    not (2026-12-10: complete arcs on CUDA and the CPU). The reference is the same turn in 35 keys (every 5°) — the
+    expanded objects are no reference: they interpolate the composed transform, another path for so large a turn."""
+    import math
+
+    def turn(degrees: float, base: float) -> str:
+        half = math.radians(degrees + base) / 2
+        return f"({math.cos(half):.7f}, 0, 0, {math.sin(half):.7f})"
+
+    def orientations(keys: int) -> str:
+        samples = ", ".join(f"{1 + i / (keys - 1):.6f}: [{turn(170 * i / (keys - 1), 0)}, {turn(170 * i / (keys - 1), 90)}]"
+                            for i in range(keys))
+        return "quath[] orientations.timeSamples = { " + samples + " }"
+
+    still = "quath[] orientations = [(1, 0, 0, 0), (0.7071068, 0, 0, 0.7071068)]"
+    leaves = ("point3f[] positions.timeSamples = { 1: [(-1.2, 1.8, 0), (1.2, 1.8, 0), (0, -1.8, 0)], "
+              "2: [(-1.2, 2.3, 0), (1.2, 2.3, 0), (0, -1.3, 0)] }")
+    base = nested_forest(True, True, True, False, False, False, False)
+    assert still in base and leaves in base
+    # the leaves far out along x: a tree's box at either key is thin, the turn sweeps them 4 units off it
+    base = base.replace(leaves, "point3f[] positions = [(2.5, 0, 0), (3.5, 0, 0), (4.5, 0, 0)]", 1)
+    two = render("turning_2_keys", base.replace(still, orientations(2), 1), size=(96, 96), samples=64)
+    dense = render("turning_35_keys", base.replace(still, orientations(35), 1), size=(96, 96), samples=64)
+    assert 0.005 < dense.mean() < 0.5, dense.mean()
+    difference = abs(two - dense).max(axis=2)
+    assert abs(two.mean() - dense.mean()) < 0.03 * dense.mean() and (difference > 0.1).mean() < 0.01, \
+        (two.mean(), dense.mean(), (difference > 0.1).mean())
+
+
 SHADER_AOVS = (("beauty", "color4f", "color", "raw"), ("mask_rgb", "color3f", "mask", "raw"),
                ("matte", "float", "matte", "raw"), ("tint", "color3f", "tint", "primvar"),
                ("wear", "float", "wear", "primvar"), ("diffuse_light", "color3f", "C<RD>L", "lpe"),
@@ -2281,7 +2313,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_nesting_follows_a_shader_turned_emissive_without_the_light_tree,
          test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking,
          test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames,
-         test_instance_primvars_through_material_subsets, test_materialx_deep_chain]
+         test_instance_primvars_through_material_subsets, test_materialx_deep_chain,
+         test_instance_arrays_turning_fast]
 
 
 def main() -> int:

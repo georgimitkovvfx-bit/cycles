@@ -52,10 +52,36 @@ bool same_attributes(const vector<ParamValue> &a, const vector<ParamValue> &b)
   return true;
 }
 
-/* An element's transform at a motion step: a level without motion has one step for all. */
-const Transform &element_transform(const InstanceArray *array, const size_t step, const size_t element)
+/* Key `step` of `num_steps` (spread over the shutter) of a motion with `keys` keys: the key itself when the counts
+ * agree, else the motion interpolated at that key's time, as the kernel interpolates it — keys were paired by index,
+ * which puts a level of 3 steps' middle key against another level's last (USD Nodes plan 37 > D9). */
+Transform key_at(const Transform *keys, const size_t count, const size_t step, const size_t num_steps)
 {
-  return array->steps[std::min(step, array->steps.size() - 1)][element];
+  if (count == num_steps || count <= 1 || num_steps <= 1) {
+    return keys[std::min(step, count - 1)];
+  }
+  vector<DecomposedTransform> decomposed(count);
+  transform_motion_decompose(decomposed.data(), keys, count);
+  Transform tfm;
+  transform_motion_array_interpolate(&tfm, decomposed.data(), count, float(step) / float(num_steps - 1));
+  return tfm;
+}
+
+/* An element's transform at motion step `step` of `num_steps`: a level without motion has one step for all. */
+Transform element_transform(const InstanceArray *array,
+                            const size_t step,
+                            const size_t element,
+                            const size_t num_steps)
+{
+  const size_t count = array->steps.size();
+  if (count == num_steps || count <= 1) {
+    return array->steps[std::min(step, count - 1)][element];
+  }
+  vector<Transform> keys(count);
+  for (size_t s = 0; s < count; s++) {
+    keys[s] = array->steps[s][element];
+  }
+  return key_at(keys.data(), count, step, num_steps);
 }
 
 }  // namespace
@@ -603,10 +629,10 @@ BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<Bou
     for (size_t e = 0; e < chain[level]->size(); e++) {
       BoundBox bounds = BoundBox::empty;
       for (size_t s = 0; s < num_steps; s++) {
-        Transform tfm = steps[std::min(s, steps.size() - 1)][e];
+        Transform tfm = element_transform(chain[level], s, e, num_steps);
         if (innermost) {
           tfm = tfm * (own_motion.empty() ? object->get_tfm() :
-                                            own_motion[std::min(s, own_motion.size() - 1)]);
+                                            key_at(own_motion.data(), own_motion.size(), s, num_steps));
         }
         bounds.grow(child.transformed(&tfm));
       }
@@ -1031,7 +1057,7 @@ void InstanceExpansion::place(Object *prototype, const bool keep_color, const ve
   size_t num_steps = prototype->get_motion().size();
   for (auto level = chain.rbegin(); level != chain.rend(); ++level) {
     const size_t steps = level->array->steps.size();
-    tfm = element_transform(level->array, steps / 2, level->element) * tfm;
+    tfm = element_transform(level->array, steps / 2, level->element, steps) * tfm;
     if (steps > 1) {
       num_steps = std::max(num_steps, steps);
     }
@@ -1040,9 +1066,10 @@ void InstanceExpansion::place(Object *prototype, const bool keep_color, const ve
   array<Transform> motion(num_steps > 1 ? num_steps : 0);
   for (size_t step = 0; step < motion.size(); step++) {
     const array<Transform> &own = prototype->get_motion();
-    Transform composed = own.empty() ? prototype->get_tfm() : own[std::min(step, own.size() - 1)];
+    Transform composed = own.empty() ? prototype->get_tfm() :
+                                       key_at(own.data(), own.size(), step, motion.size());
     for (auto level = chain.rbegin(); level != chain.rend(); ++level) {
-      composed = element_transform(level->array, step, level->element) * composed;
+      composed = element_transform(level->array, step, level->element, motion.size()) * composed;
     }
     motion[step] = composed;
   }
