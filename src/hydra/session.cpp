@@ -923,6 +923,11 @@ void HdCyclesSession::UpdateLightLinking()
       std::sort(linked.begin(), linked.end());
       linked.erase(std::unique(linked.begin(), linked.end()), linked.end());
       objectSet[kind] = sets[kind].emplace(std::move(linked), uint(sets[kind].size())).first->second;
+      /* Past what Cycles holds the object keeps the default set, its linking dropped (warned below): an index past
+       * LIGHT_LINK_SET_MAX is out of the kernel's masks and the light tree's arrays (USD Nodes plan 37 > C11). */
+      if (objectSet[kind] >= LIGHT_LINK_SET_MAX) {
+        objectSet[kind] = 0;
+      }
     }
     return objectSet;
   };
