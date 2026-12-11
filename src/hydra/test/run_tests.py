@@ -268,7 +268,7 @@ class Renderer:
                    "--resolution", f"{size[0]}x{size[1]}", "--samples", str(samples), "--camera", camera_path,
                    "--device", self.device, *extra]
         result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
-        self.output = result.stdout
+        self.output, self.errors = result.stdout, result.stderr
         image = self.folder / f"{name}.{int(frames.split('-')[-1]):04d}.exr"
         if not image.is_file():
             raise AssertionError(f"{name}: no image\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
@@ -1968,6 +1968,89 @@ def test_nested_volumes(render):
         assert abs(on.mean() - off.mean()) < 0.005 * off.mean() and blocks.max() < 0.01, \
             (name, on.mean(), off.mean(), blocks.max())
 
+def unbound_cloud(color: str) -> str:
+    """A VDB cloud without a material (Cycles' default volume) before a white dome, its colour ``color`` in the render
+    settings (an authored ``cycles:volume:default_color``, or "" for none)."""
+    setting = f"        custom {color}\n" if color else ""
+    return HEADER.replace("    metersPerUnit = %s\n", '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n') \
+        + 'def Xform "world"\n{\n' + camera(50, (0, -6, 0), (0, 0, 0)) + """    def DomeLight "sky"
+    {
+        float inputs:intensity = 1
+    }
+    def Volume "cloud"
+    {
+        rel field:density = </world/cloud/density>
+        def OpenVDBAsset "density"
+        {
+            asset filePath = @./cloud.vdb@
+            token fieldName = "density"
+        }
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </world/cam>
+""" + setting + """    }
+}
+"""
+
+
+def test_default_volume_color_as_a_string(render):
+    """Plan 37 › C11 (USD Nodes): ``cycles:volume:default_color`` as Blender's Hydra API passes it, the string "r g b",
+    colours an unbound volume as the colour does (it became white)."""
+    write_cloud(render.folder / "cloud.vdb")
+    white = render("cloud_white", unbound_cloud(""), size=(48, 48), samples=64)
+    typed = render("cloud_red", unbound_cloud("color3f cycles:volume:default_color = (1, 0.1, 0.1)"), size=(48, 48),
+                   samples=64)
+    text = render("cloud_red_text", unbound_cloud('string cycles:volume:default_color = "1 0.1 0.1"'), size=(48, 48),
+                  samples=64)
+    middle = (slice(16, 32), slice(16, 32))
+    assert white[middle][..., 1].mean() > 1.5 * typed[middle][..., 1].mean(), "a red cloud keeps less green"
+    assert abs(text[middle].mean(axis=(0, 1)) - typed[middle].mean(axis=(0, 1))).max() < 0.03, \
+        (text[middle].mean(axis=(0, 1)), typed[middle].mean(axis=(0, 1)))
+
+
+def many_linked_cubes(count: int) -> str:
+    """``count`` cubes in a row along x (centres 2 i + 1), each lit only by its own sphere light above it (a light link
+    each: ``count`` link categories), seen from high above with a wide, flat frame that holds them all."""
+    body = camera(50, (count, -0.5, 3 * count), (count, 0, 0), aperture=(36, 1.8))  # Z up: not straight down
+    for i in range(count):
+        x = 2 * i + 1
+        body += box(f"cube{i}", x, 0, 0, 0.6, 0.6, 0.6) + f"""    def SphereLight "lamp{i}" (
+        prepend apiSchemas = ["CollectionAPI:lightLink"]
+    )
+    {{
+        float inputs:intensity = 300
+        float inputs:radius = 0.1
+        double3 xformOp:translate = ({x}, 0, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        uniform bool collection:lightLink:includeRoot = 0
+        rel collection:lightLink:includes = </world/cube{i}>
+    }}
+"""
+    return HEADER % 1 + 'def Xform "world"\n{\n' + body + "}\n"
+
+
+def test_more_light_link_sets_than_cycles_holds(render):
+    """Plan 37 › C11 (USD Nodes): 66 cubes each lit by its own light need 67 receiver sets, Cycles holds 64 — the three
+    past it keep the default set (dark: every light here is linked), with a warning; their index was past the
+    kernel's masks and the light tree's arrays. The other 63 are lit."""
+    count = 66
+    image = render("many_links", many_linked_cubes(count), size=(1320, 66), samples=8).mean(axis=2)
+    assert "linking sets" in render.errors, render.errors[-500:]
+    row = image[image.shape[0] // 2]
+    width = 36 / 50 * (3 * count - 0.6)  # what the frame holds at the cubes' tops, in scene units
+    values = []
+    for i in range(count):
+        column = int((2 * i + 1 - count) / width * image.shape[1] + image.shape[1] / 2)
+        values.append(float(row[column - 1:column + 2].mean()))
+    lit, dark = sum(v > 0.05 for v in values), sum(v < 0.005 for v in values)
+    assert (lit, dark) == (count - 3, 3), (lit, dark, [round(v, 3) for v in values])
+
+
 def test_render_products(render):
     """--products (USD Nodes plan 33 › H2): one render, every RenderProduct of the stage's settings written to its own
     productName (husk's frame tokens) with its own RenderVars — the beauty alone as plain RGBA, the IDs as a
@@ -2314,7 +2397,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_more_placements_than_cycles_can_index_fail, test_instance_arrays_with_shadow_linking,
          test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames,
          test_instance_primvars_through_material_subsets, test_materialx_deep_chain,
-         test_instance_arrays_turning_fast]
+         test_instance_arrays_turning_fast, test_default_volume_color_as_a_string,
+         test_more_light_link_sets_than_cycles_holds]
 
 
 def main() -> int:

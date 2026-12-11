@@ -644,6 +644,20 @@ float3 DefaultVolumeColor(const VtValue &value)
     const GfVec3f c = VtValue::Cast<GfVec3f>(value).UncheckedGet<GfVec3f>();
     return make_float3(c[0], c[1], c[2]);
   }
+  /* "r g b" or "v": Blender's Hydra API passes render settings as booleans, numbers or strings only (USD Nodes plan
+   * 37 > C11: the string became white). */
+  if (value.IsHolding<std::string>()) {
+    float r, g, b;
+    const int read = sscanf(value.UncheckedGet<std::string>().c_str(), "%f %f %f", &r, &g, &b);
+    if (read == 3) {
+      return make_float3(r, g, b);
+    }
+    if (read == 1) {
+      return make_float3(r);
+    }
+    TF_WARN("cycles:volume:default_color: \"%s\" is no colour", value.UncheckedGet<std::string>().c_str());
+    return one_float3();
+  }
   return make_float3(VtValue::Cast<float>(value).GetWithDefault(1.0f));
 }
 
