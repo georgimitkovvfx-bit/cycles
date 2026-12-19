@@ -27,6 +27,7 @@ cycles_external_libraries_append(LIB)
 include_directories(${INC})
 
 set(SRC
+  bvh_optix_tlas_test.cpp
   integrator_adaptive_sampling_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp

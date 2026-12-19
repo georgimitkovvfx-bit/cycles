@@ -8,6 +8,7 @@
 #ifdef WITH_OPTIX
 
 #  include "bvh/bvh.h"
+#  include "bvh/optix_tlas.h"
 #  include "bvh/params.h"
 
 #  include "device/memory.h"
@@ -26,6 +27,7 @@ class BVHOptiX : public BVH {
   /* Unique per build and refit of any BVHOptiX: a refit keeps the handle, and a level kept by the handle alone was
    * traced in the child's old bounds (USD Nodes plan 37 > D2). */
   uint64_t generation = 0;
+  OptiXTlasLayout tlas_layout;
   unique_ptr<device_only_memory<char>> as_data;
   unique_ptr<device_only_memory<char>> motion_transform_data;
   /* The TLAS's nested objects (USD Nodes ADR 0082 › E5): an IAS per instance array level, with its elements' motion

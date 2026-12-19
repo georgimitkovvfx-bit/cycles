@@ -1395,7 +1395,10 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
 
   /* Allocate required output buffers. */
   device_only_memory<char> temp_mem(this, "optix temp as build mem", true);
-  temp_mem.alloc_to_device(align_up(sizes.tempSizeInBytes, 8) + 8);
+  const size_t scratch = operation == OPTIX_BUILD_OPERATION_UPDATE ?
+                             sizes.tempUpdateSizeInBytes :
+                             sizes.tempSizeInBytes;
+  temp_mem.alloc_to_device(align_up(scratch, 8) + 8);
   if (!temp_mem.device_pointer) {
     /* Make sure temporary memory allocation succeeded. */
     return false;
@@ -1419,7 +1422,7 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
   compacted_size_prop.type = OPTIX_PROPERTY_TYPE_COMPACTED_SIZE;
   /* A tiny space was allocated for this property at the end of the temporary buffer above.
    * Make sure this pointer is 8-byte aligned. */
-  compacted_size_prop.result = align_up(temp_mem.device_pointer + sizes.tempSizeInBytes, 8);
+  compacted_size_prop.result = align_up(temp_mem.device_pointer + scratch, 8);
 
   OptixTraversableHandle out_handle = 0;
   optix_assert(optixAccelBuild(context,
@@ -1428,7 +1431,7 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
                                &build_input,
                                1,
                                temp_mem.device_pointer,
-                               sizes.tempSizeInBytes,
+                               scratch,
                                out_data.device_pointer,
                                sizes.outputSizeInBytes,
                                &out_handle,
@@ -1808,8 +1811,8 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     unsigned int num_instances = 0;
     unsigned int max_num_instances = 0xFFFFFFFF;
 
-    bvh_optix->as_data->free();
-    bvh_optix->traversable_handle = 0;
+    /* Keep the TLAS until the new instance list tells us whether an in-place
+     * update is legal. Motion traversables are freshly allocated below. */
     bvh_optix->motion_transform_data->free();
     /* What this build does not take from the last one is freed (delayed) when it ends. */
     unordered_multimap<uint64_t, BVHOptiX::NestedLevel> previous_levels;
@@ -2027,8 +2030,37 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     build_input.instanceArray.instances = instances.device_pointer;
     build_input.instanceArray.numInstances = num_instances;
 
-    if (!build_optix_bvh(bvh_optix, OPTIX_BUILD_OPERATION_BUILD, build_input, 0)) {
+    /* Static builds can be compacted and do not have ALLOW_UPDATE. Keep the
+     * full build for motion transforms, whose device addresses can be reused.
+     * The child handles of nested objects are known only after building them. */
+    OptiXTlasLayout &layout = bvh_optix->tlas_layout;
+    const bool dynamic = !use_fast_trace_bvh && !pipeline_options.usesMotionBlur;
+    const bool update = dynamic && refit && bvh_optix->traversable_handle != 0 &&
+                        bvh_optix->as_data->device_pointer != 0 &&
+                        layout.compatible(instances.data(), num_instances);
+    if (!update) {
+      layout.invalidate();
+      bvh_optix->as_data->free();
+      bvh_optix->traversable_handle = 0;
+    }
+    const OptixBuildOperation operation = update ? OPTIX_BUILD_OPERATION_UPDATE :
+                                                   OPTIX_BUILD_OPERATION_BUILD;
+    const bool trace = getenv("CYCLES_OPTIX_TLAS_STATS") != nullptr;
+    const double start = trace ? time_dt() : 0.0;
+    if (!build_optix_bvh(bvh_optix, operation, build_input, 0)) {
+      layout.invalidate();
       progress.set_error("Failed to build OptiX acceleration structure");
+      return;
+    }
+    if (trace) {
+      fprintf(stderr,
+              "OptiX TLAS %s: %u instances, %.3f ms\n",
+              update ? "update" : "build",
+              num_instances,
+              (time_dt() - start) * 1000.0);
+    }
+    if (!update && dynamic) {
+      layout.remember(instances.data(), num_instances);
     }
     tlas_handle = bvh_optix->traversable_handle;
   }

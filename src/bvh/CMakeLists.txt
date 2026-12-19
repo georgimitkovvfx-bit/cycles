@@ -47,6 +47,7 @@ set(SRC_HEADERS
   multi.h
   node.h
   optix.h
+  optix_tlas.h
   params.h
   sort.h
   split.h
