@@ -12,13 +12,15 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace ccl::path_map {
 
-/* The environment variable that carries the maps from the program to the resolver: lines of `from=to`. */
+/* The environment variable that carries the maps from the program to the resolver: lines of `from=to` (people's form)
+ * or `from<tab>to` (the program's, format()). */
 inline constexpr const char *ENV = "CYCLES_USD_PATH_MAP";
 
 using Map = std::vector<std::pair<std::string, std::string>>;
@@ -90,8 +92,34 @@ inline std::string expand(const std::string &path)
   }
 }
 
-/* `from=to` lines (the environment variable's form, and --path-map's). The last `=` splits: Windows paths hold `:`,
- * never `=`. */
+/* One line as `from` and `to`; false when it is none. A tab splits first: format() writes the program's maps that way,
+ * so a path holding `=` (--path-map-file) reaches the resolver as it was given. Else an `=`; with several (either
+ * folder may hold one) the first whose `to` exists here — a render machine has its own folder, not the other
+ * machine's (a mixed farm maps both ways) — else the first, as in NAME=VALUE. */
+inline bool split(const std::string &line, std::string &from, std::string &to)
+{
+  size_t at = line.find('\t');
+  if (at == std::string::npos) {
+    at = line.find('=', 1);
+    if (at != std::string::npos && line.find('=', at + 1) != std::string::npos) {
+      for (size_t next = at; next != std::string::npos; next = line.find('=', next + 1)) {
+        std::error_code error;
+        if (std::filesystem::exists(std::filesystem::path(line.substr(next + 1)), error)) {
+          at = next;
+          break;
+        }
+      }
+    }
+  }
+  if (at == std::string::npos || at == 0) {
+    return false;
+  }
+  from = line.substr(0, at);
+  to = line.substr(at + 1);
+  return true;
+}
+
+/* Lines of split()'s forms (the environment variable, --path-map). */
 inline Map parse(const std::string &text)
 {
   Map map;
@@ -105,9 +133,9 @@ inline Map parse(const std::string &text)
     if (!line.empty() && line.back() == '\r') {
       line.pop_back();
     }
-    const size_t split = line.rfind('=');
-    if (split != std::string::npos && split > 0) {
-      map.emplace_back(line.substr(0, split), line.substr(split + 1));
+    std::string from, to;
+    if (split(line, from, to)) {
+      map.emplace_back(std::move(from), std::move(to));
     }
     at = end + 1;
   }
@@ -118,7 +146,7 @@ inline std::string format(const Map &map)
 {
   std::string text;
   for (const auto &[from, to] : map) {
-    text += from + "=" + to + "\n";
+    text += from + "\t" + to + "\n";
   }
   return text;
 }

@@ -2151,7 +2151,9 @@ def test_path_maps_for_a_mixed_farm(render):
     """USD Nodes plan 38 › E: a job written on one machine (its project at P:/__farm_project__, a path that exists
     nowhere) renders where the project is elsewhere — --path-map, either slash and letter case, --path-map-file, the
     CYCLES_USD_PATH_MAP environment variable; ${NAME} in an asset path; --search-path. Without a map it cannot find
-    the camera's layer and fails. The asset's texture, relative to it, resolves where it was mapped to."""
+    the camera's layer and fails. The asset's texture, relative to it, resolves where it was mapped to. Folders whose
+    names hold `=` on both sides (a mixed farm maps both ways): --path-map splits where TO exists here, and a map from
+    --path-map-file reaches the resolver as it was given."""
     import json
 
     project = render.folder / "pm_project"
@@ -2189,6 +2191,14 @@ def test_path_maps_for_a_mixed_farm(render):
     finally:
         del os.environ["CYCLES_USD_PATH_MAP"], os.environ["CYCLES_TEST_PROJECT"]
     values["search"] = middle(render("pm_search", shot("searched.usda"), extra=("--search-path", here)))
+    equals = render.folder / "pm=project"
+    equals.mkdir(exist_ok=True)
+    for name in ("plane.usda", "pm_grey.png"):
+        (equals / name).write_bytes((project / name).read_bytes())
+    stage = shot("P:/__farm=project__/plane.usda")
+    values["equals"] = middle(render("pm_equals", stage, extra=("--path-map", f"P:/__farm=project__={equals.as_posix()}")))
+    map_file.write_text(json.dumps({"P:/__farm=project__": equals.as_posix()}))
+    values["equals_file"] = middle(render("pm_equals_file", stage, extra=("--path-map-file", str(map_file))))
     for name, value in values.items():
         assert abs(value - 0.5) < 0.03, (name, value)  # raw 128 through the mapped asset's own texture
 
