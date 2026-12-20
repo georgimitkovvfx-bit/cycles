@@ -803,7 +803,8 @@ void usage()
       "  --cycles-defaults   Cycles' own integrator defaults, not Blender's (bounces, filter glossy, adaptive)\n"
       "  --shaders           print Cycles' shader nodes in USD's shader registry (Sdr) as JSON, and exit\n"
       "  --path-map FROM=TO  a path starting with FROM starts with TO here (repeatable; X:/proj=/mnt/proj): every asset\n"
-      "                      path in the files, the stage, the image and the products; either slash, any letter case,\n"
+      "                      path in the files, the stage, the image, the products, --texture-cache-path and\n"
+      "                      --search-path; either slash, any letter case,\n"
       "                      the longest FROM wins. Also from CYCLES_USD_PATH_MAP (FROM=TO lines). Of several '=' the\n"
       "                      first whose TO exists here splits, else the first. ${NAME} in an asset path is the\n"
       "                      environment variable NAME\n"
@@ -975,6 +976,13 @@ Options parse(int argc, const char **argv)
   }
   o.usd = path_map::apply(o.path_map, positional[0]);
   o.image = positional.size() > 1 ? path_map::apply(o.path_map, positional[1]) : "";
+  /* USDNODES: the folders a job names too: a mixed farm's job gives every system the same ones (friction F27). */
+  if (!o.texture_cache_path.empty()) {
+    o.texture_cache_path = path_map::apply(o.path_map, o.texture_cache_path);
+  }
+  for (string &folder : o.search_paths) {
+    folder = path_map::apply(o.path_map, folder);
+  }
   return o;
 }
 

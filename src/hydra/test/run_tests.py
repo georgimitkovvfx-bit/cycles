@@ -2153,7 +2153,8 @@ def test_path_maps_for_a_mixed_farm(render):
     CYCLES_USD_PATH_MAP environment variable; ${NAME} in an asset path; --search-path. Without a map it cannot find
     the camera's layer and fails. The asset's texture, relative to it, resolves where it was mapped to. Folders whose
     names hold `=` on both sides (a mixed farm maps both ways): --path-map splits where TO exists here, and a map from
-    --path-map-file reaches the resolver as it was given."""
+    --path-map-file reaches the resolver as it was given. The folders a job names are mapped too: --texture-cache-path
+    (the .tx files go where it maps to) and --search-path."""
     import json
 
     project = render.folder / "pm_project"
@@ -2191,6 +2192,13 @@ def test_path_maps_for_a_mixed_farm(render):
     finally:
         del os.environ["CYCLES_USD_PATH_MAP"], os.environ["CYCLES_TEST_PROJECT"]
     values["search"] = middle(render("pm_search", shot("searched.usda"), extra=("--search-path", here)))
+    project_map = ("--path-map", f"P:/__farm_project__={here}")
+    values["search_mapped"] = middle(render("pm_search_mapped", shot("searched.usda"),
+                                            extra=(*project_map, "--search-path", "P:/__farm_project__")))
+    cache = render.folder / "pm_cache"
+    values["cache"] = middle(render("pm_cache", stage, extra=(*project_map, "--path-map", f"P:/__farm_cache__={cache.as_posix()}",
+                                                              "--texture-cache", "auto", "--texture-cache-path", "P:/__farm_cache__")))
+    assert any(cache.rglob("*.tx")), "the .tx files where the cache folder is mapped to"
     equals = render.folder / "pm=project"
     equals.mkdir(exist_ok=True)
     for name in ("plane.usda", "pm_grey.png"):
