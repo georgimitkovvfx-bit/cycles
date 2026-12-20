@@ -1811,8 +1811,18 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     unsigned int num_instances = 0;
     unsigned int max_num_instances = 0xFFFFFFFF;
 
-    /* Keep the TLAS until the new instance list tells us whether an in-place
-     * update is legal. Motion traversables are freshly allocated below. */
+    /* USDNODES: a viewport's TLAS (no motion blur: motion transforms are reallocated below, and a static TLAS is
+     * compacted without ALLOW_UPDATE) may be updated in place, so it is kept until the new instance list says whether
+     * OptiX allows that (OptiXTlasLayout); any other is freed now, before the nested levels are built. */
+    OptiXTlasLayout &layout = bvh_optix->tlas_layout;
+    const bool dynamic = !use_fast_trace_bvh && !pipeline_options.usesMotionBlur;
+    const bool may_update = dynamic && refit && bvh_optix->traversable_handle != 0 &&
+                            bvh_optix->as_data->device_pointer != 0;
+    if (!may_update) {
+      layout.invalidate();
+      bvh_optix->as_data->free();
+      bvh_optix->traversable_handle = 0;
+    }
     bvh_optix->motion_transform_data->free();
     /* What this build does not take from the last one is freed (delayed) when it ends. */
     unordered_multimap<uint64_t, BVHOptiX::NestedLevel> previous_levels;
@@ -1827,6 +1837,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     if (bvh->objects.size() > max_num_instances) {
       progress.set_error(
           "Failed to build OptiX acceleration structure because there are too many instances");
+      layout.invalidate();
       return;
     }
 
@@ -1932,6 +1943,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
         const OptixTraversableHandle nested = build_nested_levels(
             bvh_optix, previous_levels, ob, handle, instance, max_num_instances, progress);
         if (nested == 0) {
+          layout.invalidate();
           return;
         }
         instance.traversableHandle = nested;
@@ -2030,36 +2042,26 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     build_input.instanceArray.instances = instances.device_pointer;
     build_input.instanceArray.numInstances = num_instances;
 
-    /* Static builds can be compacted and do not have ALLOW_UPDATE. Keep the
-     * full build for motion transforms, whose device addresses can be reused.
-     * The child handles of nested objects are known only after building them. */
-    OptiXTlasLayout &layout = bvh_optix->tlas_layout;
-    const bool dynamic = !use_fast_trace_bvh && !pipeline_options.usesMotionBlur;
-    const bool update = dynamic && refit && bvh_optix->traversable_handle != 0 &&
-                        bvh_optix->as_data->device_pointer != 0 &&
-                        layout.compatible(instances.data(), num_instances);
-    if (!update) {
+    /* USDNODES: the child handles of nested objects are known only now, after building their levels. */
+    const bool update = may_update && layout.compatible(instances.data(), num_instances);
+    if (may_update && !update) {
       layout.invalidate();
       bvh_optix->as_data->free();
       bvh_optix->traversable_handle = 0;
     }
-    const OptixBuildOperation operation = update ? OPTIX_BUILD_OPERATION_UPDATE :
-                                                   OPTIX_BUILD_OPERATION_BUILD;
-    const bool trace = getenv("CYCLES_OPTIX_TLAS_STATS") != nullptr;
-    const double start = trace ? time_dt() : 0.0;
-    if (!build_optix_bvh(bvh_optix, operation, build_input, 0)) {
+    const double started = time_dt();
+    if (!build_optix_bvh(bvh_optix,
+                         update ? OPTIX_BUILD_OPERATION_UPDATE : OPTIX_BUILD_OPERATION_BUILD,
+                         build_input,
+                         0))
+    {
       layout.invalidate();
       progress.set_error("Failed to build OptiX acceleration structure");
       return;
     }
-    if (trace) {
-      fprintf(stderr,
-              "OptiX TLAS %s: %u instances, %.3f ms\n",
-              update ? "update" : "build",
-              num_instances,
-              (time_dt() - start) * 1000.0);
-    }
-    if (!update && dynamic) {
+    LOG_DEBUG << "OptiX TLAS " << (update ? "update" : "build") << ": " << num_instances
+              << " instances, " << (time_dt() - started) * 1000.0 << " ms";
+    if (dynamic && !update) {
       layout.remember(instances.data(), num_instances);
     }
     tlas_handle = bvh_optix->traversable_handle;

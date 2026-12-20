@@ -8,9 +8,9 @@
 
 CCL_NAMESPACE_BEGIN
 
-/* OptiX allows an IAS update only with the original instance count and the same
- * child handle in every slot. Compare the final traceable list, including any
- * nested IAS, rather than the number of scene objects. No SDK needed to test. */
+/* USDNODES: OptiX allows an IAS update only with the original instance count and the same child handle in every
+ * slot (OptiX 9 guide › Dynamic updates; transforms, masks, flags, SBT offsets and ids may change). Compare the final
+ * traceable list, including any nested IAS, rather than the number of scene objects. No SDK needed to test. */
 class OptiXTlasLayout {
  private:
   std::vector<uint64_t> children_;

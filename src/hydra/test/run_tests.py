@@ -1433,6 +1433,92 @@ def test_a_deforming_prototype_under_still_instancers_between_frames(render):
         (difference.mean(), (difference > 0.02).mean())
 
 
+def boxes_between_frames(deformed: bool = False, emptied: bool = False) -> str:
+    """A ground, two still boxes, a box that moves and a quad under a sun, seen from above, frames 1 and 2 (time samples
+    on both sides of them); ``deformed``: the quad's points move too (not its topology); ``emptied``: one of the still
+    boxes shrinks to a point in frame 2 (an empty object is not traced)."""
+    vanisher = box("vanisher", 3, 3, 0, 0.7, 0.7, 0.7)
+    if emptied:
+        points = vanisher.split("point3f[] points = ", 1)[1].split("\n", 1)[0]
+        vanisher = vanisher.replace(f"point3f[] points = {points}",
+                                    f"point3f[] points.timeSamples = {{ 0: {points}, 1: {points}, "
+                                    f"2: [{', '.join(['(3, 3, 0)'] * 24)}] }}")
+    flat, bent = "[(-4, 1, 0), (-2, 1, 0), (-2, 3, 0), (-4, 3, 0)]", "[(-4, 1, 0), (-2, 1, 0), (-1.5, 3.5, 1), (-4, 3, 1)]"
+    quad = (f"point3f[] points.timeSamples = {{ 0: {flat}, 1: {flat}, 2: {bent}, 3: {bent} }}" if deformed
+            else f"point3f[] points = {flat}")
+    return HEADER % 1 + f"""def Xform "world"
+{{
+{box("ground", 0, 0, -1, 6, 6, 0.1)}{box("still", 2.5, -2.5, 0, 0.8, 0.8, 0.8)}{vanisher}
+    def Xform "mover"
+    {{
+        double3 xformOp:translate.timeSamples = {{ 0: (-2, -2, 0), 1: (-2, -2, 0), 2: (0.5, 1, 0.5), 3: (0.5, 1, 0.5) }}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+{box("geo", 0, 0, 0, 0.8, 0.8, 0.8)}    }}
+    def Mesh "flutter"
+    {{
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        {quad}
+        uniform token subdivisionScheme = "none"
+    }}
+    def DistantLight "sun"
+    {{
+        float inputs:intensity = 3
+        bool inputs:normalize = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 14)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+"""
+
+
+def test_top_level_updated_in_place_between_frames(render):
+    """A viewport's BVH (--bvh dynamic) between frames: OptiX updates its top level in place when the instance list
+    keeps its count and every instance's child — a box moved, a forest's kept levels beside a moving box — and builds it
+    again when it does not (a box emptied: one instance fewer). A quad whose points move is checked by its image alone:
+    upstream's delegate rebuilds a deforming mesh's BLAS (every position write tags its motion steps as modified,
+    hydra/geometry.inl), so that child is new. Frame 2 after frame 1 in one session is frame 2 alone; on OptiX (one GPU
+    or several) the log says which it was."""
+    mover = """    def Cube "mover"
+    {
+        double size = 1
+        double3 xformOp:translate.timeSamples = { 1: (0, 0, 1), 2: (1.5, -1, 1) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+"""
+    sun = '    def DistantLight "sun"'
+    cases = (("moved", boxes_between_frames(), "update"),
+             ("forest", nested_forest(True, False).replace(sun, mover + sun, 1), "update"),
+             ("deformed", boxes_between_frames(deformed=True), ""),
+             ("emptied", boxes_between_frames(emptied=True), "build"))
+    dynamic = ("--bvh", "dynamic")
+    logged = os.environ.get("CYCLES_USD_RENDER_LOG")
+    os.environ["CYCLES_USD_RENDER_LOG"] = "debug"
+    try:
+        for name, stage, expected in cases:
+            both = render(f"tlas_{name}_both", stage, size=(96, 96), samples=16, frames="1-2", extra=dynamic)
+            log = [line for line in (render.output + render.errors).splitlines() if "OptiX TLAS " in line]
+            alone = render(f"tlas_{name}_alone", stage, size=(96, 96), samples=16, frames="2", extra=dynamic)
+            first = render(f"tlas_{name}_first", stage, size=(96, 96), samples=16, extra=dynamic)
+            difference = abs(both - alone).max(axis=2)
+            assert difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
+                (name, difference.mean(), (difference > 0.02).mean())
+            assert abs(both - first).mean() > 1e-3, (name, "nothing changed")
+            if render.device == "OPTIX" and expected:
+                assert log and f"OptiX TLAS {expected}:" in log[-1], (name, log[-4:])
+    finally:
+        if logged is None:
+            os.environ.pop("CYCLES_USD_RENDER_LOG", None)
+        else:
+            os.environ["CYCLES_USD_RENDER_LOG"] = logged
+
+
 def test_instance_arrays_of_curves(render):
     """USD Nodes plan 37 › D5: the kernel's features came from the scene's objects before the instance arrays placed
     any: a point instancer of curves alone rendered without curves where the features pick the kernels (OptiX).
@@ -2398,7 +2484,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames,
          test_instance_primvars_through_material_subsets, test_materialx_deep_chain,
          test_instance_arrays_turning_fast, test_default_volume_color_as_a_string,
-         test_more_light_link_sets_than_cycles_holds]
+         test_more_light_link_sets_than_cycles_holds, test_top_level_updated_in_place_between_frames]
 
 
 def main() -> int:
