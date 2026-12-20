@@ -408,6 +408,8 @@ void HdCyclesGeometry<Base, CyclesBase>::Sync(HdSceneDelegate *sceneDelegate,
   // Must happen after material ID update, so that attribute decisions can be made
   // based on it (e.g. check whether an attribute is actually needed)
   bool rebuild = false;
+  const auto motionSteps = _geom->get_motion_steps();
+  const auto useMotionBlur = _geom->get_use_motion_blur();
   if (exclusive) {
     lockHolder.reset();
     Populate(sceneDelegate, populateBits, rebuild);
@@ -444,8 +446,13 @@ void HdCyclesGeometry<Base, CyclesBase>::Sync(HdSceneDelegate *sceneDelegate,
   }
 
   /* A refit keeps the time steps the BVH was built with, and their buffers that changing the
-   * motion steps freed. */
-  rebuild |= _geom->motion_steps_is_modified() || _geom->use_motion_blur_is_modified();
+   * motion steps freed. USDNODES: compared by value, not by the sockets' modified flags: every
+   * write of the positions tags all of the geometry's sockets (Geometry::tag_position_modified),
+   * so every deforming mesh and point cloud got a new BVH each update instead of a refit.
+   * With the same steps the positions are written into the same buffers (SetPositions), which
+   * is what a refit reads (Embree's shared buffers). */
+  rebuild |= _geom->get_motion_steps() != motionSteps ||
+             _geom->get_use_motion_blur() != useMotionBlur;
 
   if (_light.Sync(static_cast<HdCyclesSession *>(renderParam),
                   scene,
