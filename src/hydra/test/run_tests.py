@@ -1433,6 +1433,73 @@ def test_a_deforming_prototype_under_still_instancers_between_frames(render):
         (difference.mean(), (difference > 0.02).mean())
 
 
+def deforming_quad(samples: str, blur: bool) -> str:
+    """A ground and a quad whose points have the time samples ``samples`` ("time: points, …") under a sun, seen from
+    above; ``blur``: a shutter of half a frame around each frame, the quad's motion steps from its time samples
+    inside it (Karma's samplesfromstage: 2 + the samples strictly inside the shutter)."""
+    return HEADER % 1 + f"""def Xform "world"
+{{
+{box("ground", 0, 0, -1, 6, 6, 0.1)}    def Mesh "flutter"
+    {{
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points.timeSamples = {{ {samples} }}
+        uniform token subdivisionScheme = "none"
+        int primvars:karma:object:samplesfromstage = {1 if blur else 0}
+    }}
+    def DistantLight "sun"
+    {{
+        float inputs:intensity = 3
+        bool inputs:normalize = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double shutter:open = {-0.25 if blur else 0}
+        double shutter:close = {0.25 if blur else 0}
+        double3 xformOp:translate = (0, 0, 14)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+"""
+
+
+def test_a_deforming_mesh_refits_its_bvh_between_frames(render):
+    """A viewport's BVH (--bvh dynamic): a mesh whose points move is refitted, not built again — every write of the
+    positions tagged all of its sockets as modified, which the delegate took for new motion steps. Built again when
+    its motion steps do change (a refit keeps the old time steps: Embree read freed buffers). Without motion blur,
+    with it and the same steps, with it and other steps (3 → 5): frame 2 after frame 1 in one session is frame 2
+    alone, and the log says which it was."""
+    flat = "[(-3, -2, 0), (2, -2, 0), (2, 2, 0), (-3, 2, 0)]"
+    bent = "[(-3, -2, 0), (2, -2, 0), (3, 3, 2), (-2, 3, 2)]"
+    half = "[(-3, -2, 0), (2, -2, 0), (2.5, 2.5, 1), (-2.5, 2.5, 1)]"
+    cases = (("still_shutter", deforming_quad(f"0: {flat}, 1: {flat}, 2: {bent}, 3: {bent}", False), "Refitting"),
+             ("same_steps", deforming_quad(f"0: {flat}, 1: {flat}, 2: {bent}, 3: {bent}", True), "Refitting"),
+             ("other_steps", deforming_quad(f"0: {flat}, 0.9: {flat}, 1: {flat}, 1.1: {half}, 2: {bent}, 3: {bent}",
+                                            True), "Building"))
+    dynamic = ("--bvh", "dynamic")
+    logged = os.environ.get("CYCLES_USD_RENDER_LOG")
+    os.environ["CYCLES_USD_RENDER_LOG"] = "debug"
+    try:
+        for name, stage, expected in cases:
+            both = render(f"deform_{name}_both", stage, size=(96, 96), samples=16, frames="1-2", extra=dynamic)
+            log = [line for line in (render.output + render.errors).splitlines() if "BVH of /world/flutter" in line]
+            alone = render(f"deform_{name}_alone", stage, size=(96, 96), samples=16, frames="2", extra=dynamic)
+            first = render(f"deform_{name}_first", stage, size=(96, 96), samples=16, extra=dynamic)
+            difference = abs(both - alone).max(axis=2)
+            assert difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
+                (name, difference.mean(), (difference > 0.02).mean())
+            assert abs(both - first).mean() > 1e-3, (name, "nothing moved")
+            assert len(log) >= 2 and f"{expected} BVH of" in log[-1], (name, log[-3:])
+    finally:
+        if logged is None:
+            os.environ.pop("CYCLES_USD_RENDER_LOG", None)
+        else:
+            os.environ["CYCLES_USD_RENDER_LOG"] = logged
+
+
 def test_instance_arrays_of_curves(render):
     """USD Nodes plan 37 › D5: the kernel's features came from the scene's objects before the instance arrays placed
     any: a point instancer of curves alone rendered without curves where the features pick the kernels (OptiX).
@@ -2416,7 +2483,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_instance_arrays_of_curves, test_a_deforming_prototype_under_still_instancers_between_frames,
          test_instance_primvars_through_material_subsets, test_materialx_deep_chain,
          test_instance_arrays_turning_fast, test_default_volume_color_as_a_string,
-         test_more_light_link_sets_than_cycles_holds]
+         test_more_light_link_sets_than_cycles_holds, test_a_deforming_mesh_refits_its_bvh_between_frames]
 
 
 def main() -> int:

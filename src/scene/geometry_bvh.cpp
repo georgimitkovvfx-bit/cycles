@@ -63,6 +63,8 @@ void Geometry::compute_bvh(Device *device,
 
     if (bvh && !need_update_rebuild && params->bvh_type == BVH_TYPE_DYNAMIC) {
       progress->set_status(msg, "Refitting BVH");
+      /* USDNODES: which one it was, for the delegate's render tests. */
+      LOG_DEBUG << "Refitting BVH of " << name;
 
       bvh->replace_geometry(geometry, objects);
 
@@ -70,6 +72,7 @@ void Geometry::compute_bvh(Device *device,
     }
     else {
       progress->set_status(msg, "Building BVH");
+      LOG_DEBUG << "Building BVH of " << name;
 
       BVHParams bparams;
       bparams.use_spatial_split = params->use_bvh_spatial_split;
