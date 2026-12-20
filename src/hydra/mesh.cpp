@@ -244,7 +244,8 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
                  HdChangeTracker::DirtyNormals;
   }
 
-  if (HdChangeTracker::IsTopologyDirty(dirtyBits, GetId())) {
+  const bool topology = HdChangeTracker::IsTopologyDirty(dirtyBits, GetId());
+  if (topology) {
     PopulateTopology(sceneDelegate);
   }
 
@@ -270,10 +271,13 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
     PopulatePrimvars(sceneDelegate);
   }
 
-  rebuild = (_geom->triangles_is_modified()) || (_geom->subd_start_corner_is_modified()) ||
-            (_geom->subd_num_corners_is_modified()) || (_geom->subd_shader_is_modified()) ||
-            (_geom->subd_smooth_is_modified()) || (_geom->subd_ptex_offset_is_modified()) ||
-            (_geom->subd_face_corners_is_modified());
+  /* USDNODES: a new BVH for a new topology (only PopulateTopology sets one), and for a subdivided
+   * mesh whose points moved: Cycles tessellates it again into new triangles
+   * (Mesh::need_tessellation). Not from the sockets' modified flags: every write of the positions
+   * tags them all (Geometry::tag_position_modified), so every deforming mesh got a new BVH instead
+   * of a refit. */
+  rebuild = topology || ((dirtyBits & HdChangeTracker::DirtyPoints) &&
+                         _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE);
 }
 
 void HdCyclesMesh::PopulatePoints(HdSceneDelegate *sceneDelegate)
