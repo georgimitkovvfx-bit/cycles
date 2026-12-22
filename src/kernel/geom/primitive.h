@@ -339,15 +339,20 @@ ccl_device_forceinline void primitive_motion_data_without_camera(KernelGlobals k
 
 #ifdef __INSTANCE_NESTING__
   /* A nested object's placement (ADR 0082): its transforms at the previous and next frame, the ends of its motion
-   * steps, composed from every level; the shading point first back to object space unless the mesh deforms (its
-   * motion positions are in object space already). */
+   * steps, composed from every level around the object's own, which are the motion pass's (as SD_OBJECT_MOTION is of
+   * motion blur only). Those take the object's space when the mesh deforms (its motion positions are in it already),
+   * else the space the object's own transform leads to: the shading point first back into the object. */
   if (sd->object_flag & SD_OBJECT_NESTED) {
-    const Transform pre = object_instance_transform(kg, sd->object, sd->instance, 0.0f);
-    const Transform post = object_instance_transform(kg, sd->object, sd->instance, 1.0f);
+    Transform pre = object_fetch_motion_pass_transform(kg, sd->object, OBJECT_PASS_MOTION_PRE);
+    Transform post = object_fetch_motion_pass_transform(kg, sd->object, OBJECT_PASS_MOTION_POST);
     if (!(sd->object_flag & SD_OBJECT_HAS_VERTEX_MOTION)) {
       *motion_pre = transform_point(&sd->ob_itfm_motion, *motion_pre);
       *motion_post = transform_point(&sd->ob_itfm_motion, *motion_post);
+      pre = pre * kobject.tfm;
+      post = post * kobject.tfm;
     }
+    pre = object_instance_levels_transform(kg, sd->object, sd->instance, 0.0f, pre);
+    post = object_instance_levels_transform(kg, sd->object, sd->instance, 1.0f, post);
     *motion_pre = transform_point(&pre, *motion_pre);
     *motion_post = transform_point(&post, *motion_post);
     return;

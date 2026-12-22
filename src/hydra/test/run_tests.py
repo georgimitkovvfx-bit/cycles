@@ -1301,6 +1301,78 @@ def test_instance_arrays_turning_fast(render):
         (two.mean(), dense.mean(), (difference > 0.1).mean())
 
 
+
+def bushy_forest(arrays: bool, motion: bool = False, tint: bool = True, deform: bool = False, vector: bool = False,
+                 sss: bool = False, emit: bool = False, own="", hidden="") -> str:
+    """``nested_forest`` with assets instead of single meshes: each trunk has a branch, a knot (a sphere) and twigs
+    (curves), each leaf a vein and seeds (points), all with transforms of their own. The branch and the vein come before the
+    mesh the forest had, so the first of an asset is not it. ``motion``: the branch and the vein turn over the shutter
+    besides the levels; ``own``: the branch's transform over the frames instead; ``hidden``: lines for the branch and the
+    vein (what the first of an asset may be)."""
+    turn = "xformOp:rotateZ.timeSamples = {{ 1: {a}, 2: {b} }}" if motion else "xformOp:rotateZ = {a}"
+
+    def part(name, sizes, translate, a, b, material="", lines=""):
+        order = '["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]'
+        head, body = box(name, 0, 0, 0, *sizes).split("    {\n", 1)
+        api = ' (prepend apiSchemas = ["MaterialBindingAPI"])\n' if material else "\n"
+        return (head.rstrip("\n") + api + "    {\n" + f"""        double3 xformOp:translate = {translate}
+        float {turn.format(a=a, b=b)}
+        float3 xformOp:scale = (1, 1.2, 0.8)
+        uniform token[] xformOpOrder = {order}
+{lines}{f"        rel material:binding = </world/{material}>" if material else ""}
+""" + body)
+
+    branch = part("branch", (0.7, 0.12, 0.1), "(0.5, 0.2, 0.3)", 35, 65, "", hidden)
+    if own:
+        still = "        double3 xformOp:translate = (0.5, 0.2, 0.3)\n"
+        assert still in branch
+        branch = branch.replace(still, "        double3 " + own + "\n", 1)
+    vein = part("vein", (0.75, 0.06, 0.05), "(0, 0, 0.35)", 40, 10, "glow", hidden)
+    wood = branch + """    def Sphere "knot"
+    {
+        double radius = 0.3
+        double3 xformOp:translate = (-0.4, -0.5, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def BasisCurves "twigs"
+    {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [3, 3]
+        point3f[] points = [(-0.4, 0, 0.1), (-0.9, 0.3, 0.2), (-1.1, 0.8, 0.2), (0.4, -0.3, 0.1), (0.8, -0.6, 0.2), (1.2, -0.6, 0.2)]
+        float[] widths = [0.12] (interpolation = "constant")
+        double3 xformOp:translate = (0, 0.1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+"""
+    seeds = """    def Points "seeds" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        point3f[] points = [(-0.4, -0.4, 0), (0.4, -0.4, 0), (0.4, 0.4, 0)]
+        float[] widths = [0.25] (interpolation = "constant")
+        double3 xformOp:translate = (0, 0, 0.4)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </world/glow>
+    }
+"""
+    stage = nested_forest(arrays, motion, tint, deform, vector, sss, emit)
+    trunk, leaf = '                def Mesh "trunk"\n', '                        def Mesh "leaf" (prepend'
+    end = f'rel material:binding = </world/{"skin" if sss else "glow"}>\n                        }}\n'
+    assert stage.count(trunk) == stage.count(leaf) == stage.count(end) == 1
+    stage = stage.replace(trunk, wood + trunk, 1).replace(end, end + "}\n", 1)
+    return stage.replace(leaf, 'def Xform "leaf"\n{\n' + vein + seeds + '                        def Mesh "blade" (prepend', 1)
+
+
+def test_motion_vectors_of_moving_parts(render):
+    """The vector pass of nested instances has what the prototype itself moves inside its placement (the branch and the
+    vein turn), not only the levels: without motion blur the object's own motion is the motion pass's, which nested
+    placements did not read. Still and deforming leaves, as the per-instance objects."""
+    for name, options in (("turning", {}), ("deforming", {"deform": True})):
+        on, off = (render(f"part_vectors_{name}_{arrays}", bushy_forest(arrays, motion=True, vector=True, **options),
+                          size=(96, 96), samples=16, channel="Vector.Z") for arrays in (True, False))
+        difference = abs(on - off)
+        assert abs(on).max() > 1.0 and difference.mean() < 2e-3 and (difference > 0.05).mean() < 0.01, \
+            (name, abs(on).max(), difference.mean(), (difference > 0.05).mean())
+
+
 SHADER_AOVS = (("beauty", "color4f", "color", "raw"), ("mask_rgb", "color3f", "mask", "raw"),
                ("matte", "float", "matte", "raw"), ("tint", "color3f", "tint", "primvar"),
                ("wear", "float", "wear", "primvar"), ("diffuse_light", "color3f", "C<RD>L", "lpe"),
@@ -2613,7 +2685,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry,
          test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
          test_preview_shading, test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values,
-         test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
+         test_render_vars_of_one_name, test_instance_arrays, test_motion_vectors_of_moving_parts,
+         test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_small_instance_arrays_are_expanded,
          test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,

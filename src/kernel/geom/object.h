@@ -127,27 +127,36 @@ ccl_device_inline Transform object_instance_level_transform(KernelGlobals kg,
   return kernel_data_fetch(instance_transforms, level.transform_offset + element);
 }
 
-/* Object to world at a time: each level's element transform, outer first, then the object's own (its
- * prototype's). */
-ccl_device_inline Transform object_instance_transform(KernelGlobals kg,
-                                                      const int object,
-                                                      const uint instance,
-                                                      const float time)
+/* A placement's levels at a time around `tfm`: each level's element transform, outer first. */
+ccl_device_inline Transform object_instance_levels_transform(KernelGlobals kg,
+                                                             const int object,
+                                                             const uint instance,
+                                                             const float time,
+                                                             Transform tfm)
 {
   const KernelObjectInstance placed = kernel_data_fetch(object_instance, object);
-#  ifdef __OBJECT_MOTION__
-  Transform tfm = (kernel_data_fetch(object_flag, object) & SD_OBJECT_MOTION) ?
-                      object_fetch_transform_motion(kg, object, time) :
-                      kernel_data_fetch(objects, object).tfm;
-#  else
-  Transform tfm = kernel_data_fetch(objects, object).tfm;
-#  endif
   for (int l = placed.num_levels - 1; l >= 0; l--) {
     const KernelInstanceLevel level = kernel_data_fetch(instance_levels, placed.levels_offset + l);
     tfm = object_instance_level_transform(kg, level, object_instance_element(level, instance), time) *
           tfm;
   }
   return tfm;
+}
+
+/* Object to world at a time: the levels', then the object's own (its prototype's). */
+ccl_device_inline Transform object_instance_transform(KernelGlobals kg,
+                                                      const int object,
+                                                      const uint instance,
+                                                      const float time)
+{
+#  ifdef __OBJECT_MOTION__
+  const Transform tfm = (kernel_data_fetch(object_flag, object) & SD_OBJECT_MOTION) ?
+                            object_fetch_transform_motion(kg, object, time) :
+                            kernel_data_fetch(objects, object).tfm;
+#  else
+  const Transform tfm = kernel_data_fetch(objects, object).tfm;
+#  endif
+  return object_instance_levels_transform(kg, object, instance, time, tfm);
 }
 
 /* The innermost level's colour, else the object's. */
