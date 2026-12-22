@@ -16,6 +16,8 @@
 
 CCL_NAMESPACE_BEGIN
 
+struct InstanceAsset;
+
 // NOLINTBEGIN
 #define BVH_NODE_SIZE 4
 #define BVH_NODE_LEAF_SIZE 1
@@ -54,6 +56,13 @@ class BVH2 : public BVH {
   void pack_nodes(const BVHNode *root);
   /* A nested object's levels: a BVH per level over its elements, appended to this top-level BVH (ADR 0082 › E3). */
   void pack_nested_levels(Object *ob, int object_index);
+  /* The same around an asset's objects (InstanceAsset), which get a BVH of their own inside the
+   * innermost level. */
+  void pack_nested_asset(const InstanceAsset *asset, int object_index);
+  void reserve_nested_roots(size_t size);
+  int append_nested_level(const vector<BoundBox> &bounds,
+                          const vector<int> &prim_object,
+                          const vector<uint> &visibility);
   /* Appends another BVH's packed data; returns its root as an object_node entry. */
   int append_packed(const PackedBVH &other);
 

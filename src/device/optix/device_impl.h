@@ -17,6 +17,7 @@
 CCL_NAMESPACE_BEGIN
 
 class Object;
+struct InstanceAsset;
 struct KernelParamsOptiX;
 
 /* List of OptiX program groups. */
@@ -152,17 +153,36 @@ class OptiXDevice : public CUDADevice {
 
   void build_bvh(BVH *bvh, Progress &progress, bool refit) override;
 
+  /* An asset's traceable objects (InstanceAsset): their instances inside its IAS, and the builds
+   * of their BLASes. */
+  struct AssetInstances {
+    const InstanceAsset *asset;
+    vector<OptixInstance> instances;
+    vector<uint64_t> generations;
+  };
+
+  /* An asset's own IAS over its objects into `top`'s nested_assets, the last build's (`previous`)
+   * when nothing in it changed; its `handle` goes into the innermost level in place of a BLAS.
+   * Returns its generation, 0 on failure. */
+  uint64_t build_nested_asset(BVHOptiX *top,
+                              unordered_map<const Object *, BVHOptiX::NestedAsset> &previous,
+                              const AssetInstances &objects,
+                              const bool moving,
+                              OptixTraversableHandle &handle,
+                              Progress &progress);
   /* A nested object's instance arrays as an IAS per level into `top`'s nested_levels (USD Nodes ADR 0082 › E5): the
    * handle of the outermost, which the TLAS instances as the object; 0 on failure. `object_instance` holds the
    * object's visibility mask, flags and SBT offset, which its levels repeat. `previous`: the last build's levels, taken
    * from where they are the same. */
-  OptixTraversableHandle build_nested_levels(BVHOptiX *top,
-                                             unordered_multimap<uint64_t, BVHOptiX::NestedLevel> &previous,
-                                             const Object *ob,
-                                             OptixTraversableHandle geometry,
-                                             const OptixInstance &object_instance,
-                                             unsigned int max_instance_id,
-                                             Progress &progress);
+  OptixTraversableHandle build_nested_levels(
+      BVHOptiX *top,
+      unordered_multimap<uint64_t, BVHOptiX::NestedLevel> &previous,
+      const Object *ob,
+      OptixTraversableHandle geometry,
+      uint64_t geometry_generation,
+      const OptixInstance &object_instance,
+      unsigned int max_instance_id,
+      Progress &progress);
 
   void release_bvh(BVH *bvh) override;
   void free_bvh_memory_delayed();

@@ -47,6 +47,14 @@ template<typename T> ccl_device_forceinline T *get_payload_ptr_6()
 
 ccl_device_forceinline int get_object_id()
 {
+#ifdef __INSTANCE_NESTING__
+  /* An asset's objects (InstanceAsset) are the innermost instances, inside the levels of the
+   * TLAS's one entry for it. */
+  const uint innermost = optixGetInstanceId();
+  if (innermost & OPTIX_INSTANCE_IN_ASSET) {
+    return int(innermost & ~OPTIX_INSTANCE_IN_ASSET);
+  }
+#endif
 #if defined(__OBJECT_MOTION__) || defined(__INSTANCE_NESTING__)
   /* Always get the instance ID from the TLAS
    * There might be a motion transform node between TLAS and BLAS which does not have one, and a nested object's

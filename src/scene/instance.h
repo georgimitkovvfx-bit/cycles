@@ -19,6 +19,9 @@
 #include "util/types.h"
 #include "util/vector.h"
 
+#include <unordered_set>
+#include <utility>
+
 CCL_NAMESPACE_BEGIN
 
 class DeviceScene;
@@ -36,6 +39,25 @@ struct InstanceAttribute {
   {
     return name == other.name && width == other.width && values == other.values;
   }
+};
+
+/* The nested objects that stand at the same placements: the meshes of one scattered asset. They
+ * share the placements' tables in the kernel and one acceleration structure, their own (each with
+ * its transform) inside one per level: with one per object and level, a ray entered as many
+ * structures over the same area as the asset has meshes (USD Nodes ADR 0082, amendment
+ * 2026-12-22). */
+struct InstanceAsset {
+  /* Two or more, in the scene's order. The first stands for all in the top level. */
+  vector<Object *> objects;
+
+  bool is_first(const Object *object) const
+  {
+    return objects.front() == object;
+  }
+  bool is_traceable() const;
+  /* Of its traceable objects: all their placements' bounds, any of their visibility. */
+  BoundBox bounds() const;
+  uint visibility_for_tracing() const;
 };
 
 class InstanceArray {
@@ -74,6 +96,9 @@ class InstanceArray {
   /* Set by generate() when it was modified, never the same for two states of any array: what a device built from the
    * array is kept while it stays (USD Nodes plan 34 › G). */
   uint64_t revision = 0;
+  /* A hash of `steps` (128 bits: taken as equal when it is), set with the revision: which arrays
+   * place alike. */
+  uint64_t placement_key[2] = {0, 0};
 
   /* chain_bounds' last result for this revision, around a child with these bounds and (innermost) transform. */
   struct Bounds {
@@ -113,6 +138,8 @@ class InstanceExpansion : public Procedural {
   size_t num_placements() const;
   size_t num_nested() const;
   size_t num_nested_placements() const;
+  /* The structures the nested ones have in the top level: an asset's objects share one. */
+  size_t num_nested_structures() const;
 
   InstanceArray *create_array();
   InstanceGroup *create_group();
@@ -136,6 +163,11 @@ class InstanceExpansion : public Procedural {
   /* A nested object's bounds in world space (Object::compute_bounds); with `element_bounds`, also each level's elements'
    * in their parent's space, outer level first (Cycles' own BVH builds a BVH per level from them). */
   static BoundBox chain_bounds(const Object *object, vector<vector<BoundBox>> *element_bounds = nullptr);
+  /* For an asset's levels: each of its traceable objects' bounds inside one element of the
+   * innermost level, and the levels' elements' around all of them. */
+  static void asset_bounds(const InstanceAsset *asset,
+                           vector<std::pair<Object *, BoundBox>> &object_bounds,
+                           vector<vector<BoundBox>> &element_bounds);
 
   /* A nested object's placements: their number, and their object-to-world transforms (the frame) in flattened order
    * (the light tree's emitters of an emissive one). */
@@ -183,7 +215,20 @@ class InstanceExpansion : public Procedural {
   /* Nested instancing (USD Nodes ADR 0082 › E2): whether the device traces instance arrays itself, and whether a root
    * array's chain is one it can trace (else its placements are made as objects). */
   static bool device_nests(const Scene *scene);
-  static bool chain_nests(const Scene *scene, const InstanceArray *root);
+  static bool chain_can_nest(const Scene *scene, const InstanceArray *root);
+  /* The root arrays to nest: those that can and are worth it (min_nested_placements), an asset's
+   * together. */
+  std::unordered_set<const InstanceArray *> arrays_to_nest(const Scene *scene) const;
+  /* Whether a chain's object can share its structure with others at the same placements, and which
+   * it can. */
+  static bool chain_shares(const InstanceArray *root);
+  static std::pair<uint64_t, uint64_t> chain_key(const InstanceArray *root);
+  /* Puts the scene's nested objects into assets_ (Object::instance_asset). */
+  void form_assets(Scene *scene);
+  static BoundBox level_bounds(const InstanceArray *root,
+                               BoundBox child,
+                               const Object *object,
+                               vector<vector<BoundBox>> *element_bounds);
   static const Object *chain_prototype(const InstanceArray *root);
 
   /* What the kernel's instance tables were made from. An update that only moves elements or objects (an object dragged
@@ -201,6 +246,7 @@ class InstanceExpansion : public Procedural {
     const Geometry *geometry;
     int index;
     int levels_offset;
+    const Object *asset; /* its asset's first object */
     bool emissive;
     bool instance_id;
     Transform tfm;
@@ -213,6 +259,7 @@ class InstanceExpansion : public Procedural {
 
   vector<unique_ptr<InstanceArray>> arrays_;
   vector<unique_ptr<InstanceGroup>> groups_;
+  vector<unique_ptr<InstanceAsset>> assets_;
   /* Per array: the scene objects it placed, when it is a root. */
   unordered_map<const InstanceArray *, vector<Object *>> placed_;
   vector<Object *> no_placements_;

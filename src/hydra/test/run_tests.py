@@ -1373,6 +1373,44 @@ def test_motion_vectors_of_moving_parts(render):
             (name, abs(on).max(), difference.mean(), (difference > 0.05).mean())
 
 
+def test_assets_of_many_meshes(render):
+    """The meshes of an asset stand at the same placements: they share one acceleration structure, the asset's objects inside
+    its levels (InstanceAsset; one each made a ray enter as many as the asset has meshes, Moana's plants thousands).
+    The same image as the per-instance objects: each object's own transform (moving too), curves and points, colours by
+    placement, local queries, mesh lights, a first object the camera does not see."""
+    for name, options in (("still", {}), ("motion", {"motion": True}), ("deform", {"motion": True, "deform": True}),
+                          ("sss", {"tint": False, "sss": True}), ("emit", {"tint": False, "emit": True}),
+                          ("unseen", {"hidden": "        bool primvars:cycles:object:visible_camera = 0\n"})):
+        noisy = name in ("sss", "emit")
+        samples = 64 if noisy or "motion" in options else 16
+        on = render(f"assets_{name}", bushy_forest(True, **options), size=(96, 96), samples=samples)
+        # trees: trunk, branch, knot, twigs; leaves: blade, vein, seeds
+        assert "INSTANCES placed 7 nested 7 (26 instances) in 2 structures" in render.output, (name, render.output[-500:])
+        off = render(f"assets_{name}_objects", bushy_forest(False, **options), size=(96, 96), samples=samples)
+        difference = abs(on - off).max(axis=2)
+        if noisy:
+            assert abs(on.mean() - off.mean()) < 0.02 * off.mean() and difference.mean() < 0.02, \
+                (name, on.mean(), off.mean(), difference.mean())
+        else:
+            assert 0.005 < on.mean() < 0.5 and difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01, \
+                (name, on.mean(), difference.mean(), (difference > 0.02).mean())
+
+
+def test_assets_between_frames(render):
+    """What is kept of an asset between updates is what a first render makes: frame 2 after frame 1 in one session is frame
+    2 alone, when one of its meshes moves inside it, and when its first one goes (another stands for it)."""
+    for name, options in (("part", {"own": "xformOp:translate.timeSamples = { 1: (0.5, 0.2, 0.3), 2: (-0.6, 0.9, 0.5) }"}),
+                          ("gone", {"hidden": '        token visibility.timeSamples = { 1: "inherited", 2: "invisible" }\n'})):
+        stage = bushy_forest(True, **options)
+        both = render(f"assets_{name}_both", stage, size=(96, 96), samples=16, frames="1-2")
+        alone = render(f"assets_{name}_alone", stage, size=(96, 96), samples=16, frames="2")
+        first = render(f"assets_{name}_first", stage, size=(96, 96), samples=16)
+        difference = abs(both - alone).max(axis=2)
+        assert difference.mean() < 1e-3 and (difference > 0.02).mean() < 0.005, \
+            (name, difference.mean(), (difference > 0.02).mean())
+        assert abs(both - first).mean() > 1e-3, (name, "nothing changed", abs(both - first).mean())
+
+
 SHADER_AOVS = (("beauty", "color4f", "color", "raw"), ("mask_rgb", "color3f", "mask", "raw"),
                ("matte", "float", "matte", "raw"), ("tint", "color3f", "tint", "primvar"),
                ("wear", "float", "wear", "primvar"), ("diffuse_light", "color3f", "C<RD>L", "lpe"),
@@ -2685,7 +2723,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_materialx_anisotropy_follows_uv, test_osl_shading_system, test_shader_registry,
          test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
          test_preview_shading, test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values,
-         test_render_vars_of_one_name, test_instance_arrays, test_motion_vectors_of_moving_parts,
+         test_render_vars_of_one_name, test_instance_arrays, test_motion_vectors_of_moving_parts, test_assets_of_many_meshes, test_assets_between_frames,
          test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_small_instance_arrays_are_expanded,
          test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,

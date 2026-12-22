@@ -14,6 +14,7 @@
 
 #include "scene/curves.h"
 #include "scene/hair.h"
+#include "scene/instance.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/pointcloud.h"
@@ -384,6 +385,10 @@ void BVHBuild::add_references(BVHRange &root)
 
   for (Object *ob : objects) {
     if (params.top_level) {
+      if (ob->instance_asset) {
+        num_alloc_references++;
+        continue;
+      }
       if (!ob->is_traceable()) {
         continue;
       }
@@ -408,6 +413,17 @@ void BVHBuild::add_references(BVHRange &root)
 
   for (Object *ob : objects) {
     if (params.top_level) {
+      /* An asset (InstanceAsset) is one object to the top level, its first. */
+      if (const InstanceAsset *asset = ob->instance_asset) {
+        if (asset->is_first(ob) && asset->is_traceable()) {
+          const BoundBox asset_bounds = asset->bounds();
+          references.push_back(BVHReference(asset_bounds, -1, i, 0));
+          bounds.grow(asset_bounds);
+          center.grow(asset_bounds.center2());
+        }
+        ++i;
+        continue;
+      }
       if (!ob->is_traceable()) {
         ++i;
         continue;
@@ -919,7 +935,10 @@ unique_ptr<BVHNode> BVHBuild::create_object_leaf_nodes(const BVHReference *ref,
       prim_time[start] = make_float2(ref->time_from(), ref->time_to());
     }
 
-    const uint visibility = objects[ref->prim_object()]->visibility_for_tracing();
+    const Object *const ob = objects[ref->prim_object()];
+    const uint visibility = (params.top_level && ob->instance_asset) ?
+                                ob->instance_asset->visibility_for_tracing() :
+                                ob->visibility_for_tracing();
     unique_ptr<BVHNode> leaf_node = make_unique<LeafNode>(
         ref->bounds(), visibility, start, start + 1);
     leaf_node->time_from = ref->time_from();

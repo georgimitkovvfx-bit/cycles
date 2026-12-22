@@ -158,7 +158,8 @@ void BVHEmbree::build(Progress &progress,
   int i = 0;
   for (Object *ob : objects) {
     if (params.top_level) {
-      if (!ob->is_traceable()) {
+      /* An asset (InstanceAsset) by its first object, which need not be traceable itself. */
+      if (!(ob->instance_asset ? ob->instance_asset->is_traceable() : ob->is_traceable())) {
         ++i;
         continue;
       }
@@ -169,7 +170,7 @@ void BVHEmbree::build(Progress &progress,
         add_object(ob, i);
       }
       else {
-        add_instance(ob, i);
+        add_instance(ob, scene, i * 2);
       }
     }
     else {
@@ -270,7 +271,7 @@ void BVHEmbree::add_object(Object *ob, const int i)
   }
 }
 
-void BVHEmbree::add_instance(Object *ob, const int i)
+void BVHEmbree::add_instance(Object *ob, RTCScene into, const unsigned int id)
 {
   BVHEmbree *instance_bvh = static_cast<BVHEmbree *>(ob->get_geometry()->bvh.get());
   assert(instance_bvh != nullptr);
@@ -317,18 +318,41 @@ void BVHEmbree::add_instance(Object *ob, const int i)
   rtcSetGeometryEnableFilterFunctionFromArguments(geom_id, true);
 
   rtcCommitGeometry(geom_id);
-  rtcAttachGeometryByID(scene, geom_id, i * 2);
+  rtcAttachGeometryByID(into, geom_id, id);
   rtcReleaseGeometry(geom_id);
 }
 
-/* A nested object (USD Nodes ADR 0082 › E2): its chain of instance arrays as Embree instance arrays, innermost first:
- * the innermost places the object's geometry (each element's transform times the object's own), each outer one a
- * scene holding the level inside it, the outermost goes into the top scene as the object (geometry id i * 2, so a hit's
- * instID[0] is the object and instPrimID[level] each level's element, as the kernel reads them). */
+/* A nested object (USD Nodes ADR 0082 › E2): its chain of instance arrays as Embree instance
+ * arrays, innermost first: the innermost places the object's geometry (each element's transform
+ * times the object's own), each outer one a scene holding the level inside it, the outermost goes
+ * into the top scene as the object (geometry id i * 2, so a hit's instID[0] is the object and
+ * instPrimID[level] each level's element, as the kernel reads them). An asset's objects
+ * (InstanceAsset) are a scene of instances inside the innermost level, each with its own transform
+ * and an odd id, index * 2 + 1: the hit's object is that one (kernel_embree_get_hit_object). */
 void BVHEmbree::add_instance_arrays(Object *ob, const int i)
 {
   BVHEmbree *instance_bvh = static_cast<BVHEmbree *>(ob->get_geometry()->bvh.get());
   assert(instance_bvh != nullptr);
+
+  const InstanceAsset *const asset = ob->instance_asset;
+  if (asset && !asset->is_first(ob)) {
+    /* In the top scene only for its geometry, which local queries look up by the object: nothing
+     * to hit. */
+    RTCGeometry geom_id = rtcNewGeometry(rtc_device, RTC_GEOMETRY_TYPE_USER);
+    rtcSetGeometryUserPrimitiveCount(geom_id, 0);
+    rtcSetGeometryUserData(geom_id,
+#  if RTC_VERSION >= 40400
+                           (void *)rtcGetSceneTraversable(instance_bvh->scene)
+#  else
+                           (void *)instance_bvh->scene
+#  endif
+    );
+    rtcCommitGeometry(geom_id);
+    rtcDisableGeometry(geom_id);
+    rtcAttachGeometryByID(scene, geom_id, i * 2);
+    rtcReleaseGeometry(geom_id);
+    return;
+  }
 
   vector<const InstanceArray *> chain;
   for (const InstanceArray *array = ob->instance_root; array;
@@ -338,18 +362,29 @@ void BVHEmbree::add_instance_arrays(Object *ob, const int i)
   }
 
   RTCScene child = instance_bvh->scene;
+  if (asset) {
+    child = rtcNewScene(rtc_device);
+    rtcSetSceneFlags(child, rtcGetSceneFlags(scene));
+    rtcSetSceneBuildQuality(child, build_quality);
+    for (Object *object : asset->objects) {
+      if (object->is_traceable()) {
+        add_instance(object, child, object->get_device_index() * 2 + 1);
+      }
+    }
+    rtcCommitScene(child);
+  }
   for (int level = int(chain.size()) - 1; level >= 0; level--) {
     const vector<vector<Transform>> &steps = chain[level]->steps;
     const size_t count = chain[level]->size();
     const bool innermost = level == int(chain.size()) - 1;
     /* The innermost level carries the object's own motion too, step by step. */
     const array<Transform> &own_motion = ob->get_motion();
-    const bool own_moves = innermost && ob->use_motion() && !own_motion.empty();
+    const bool own_moves = innermost && !asset && ob->use_motion() && !own_motion.empty();
     const size_t num_steps = min(max(steps.size(), own_moves ? size_t(own_motion.size()) : size_t(1)),
                                  size_t(RTC_MAX_TIME_STEP_COUNT));
     const auto element_transform = [&](const size_t step, const size_t e) {
       Transform tfm = steps[min(step, steps.size() - 1)][e];
-      if (innermost) {
+      if (innermost && !asset) {
         tfm = tfm * (own_moves ? own_motion[min(step, size_t(own_motion.size()) - 1)] : ob->get_tfm());
       }
       return tfm;
@@ -406,7 +441,8 @@ void BVHEmbree::add_instance_arrays(Object *ob, const int i)
                            (void *)instance_bvh->scene
 #  endif
     );
-    rtcSetGeometryMask(geom_id, ob->visibility_for_tracing());
+    rtcSetGeometryMask(geom_id,
+                       asset ? asset->visibility_for_tracing() : ob->visibility_for_tracing());
     rtcSetGeometryEnableFilterFunctionFromArguments(geom_id, true);
     rtcCommitGeometry(geom_id);
 

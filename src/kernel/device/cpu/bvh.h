@@ -130,9 +130,30 @@ ccl_device_inline void kernel_embree_setup_rayhit(const Ray &ray,
   }
 }
 
+/* The object of an instance stack: the top level's, or inside an asset's levels (InstanceAsset)
+ * the one with an odd id (BVHEmbree::add_instance_arrays). */
+ccl_device_inline int kernel_embree_get_object(const unsigned int *inst_id,
+                                               const unsigned int geom_id)
+{
+  if (inst_id[0] == RTC_INVALID_GEOMETRY_ID) {
+    return geom_id / 2;
+  }
+#if defined(__INSTANCE_NESTING__) && RTC_MAX_INSTANCE_LEVEL_COUNT > 1
+  for (int level = 1;
+       level < RTC_MAX_INSTANCE_LEVEL_COUNT && inst_id[level] != RTC_INVALID_GEOMETRY_ID;
+       level++)
+  {
+    if (inst_id[level] & 1) {
+      return inst_id[level] / 2;
+    }
+  }
+#endif
+  return inst_id[0] / 2;
+}
+
 ccl_device_inline int kernel_embree_get_hit_object(const RTCHit *hit)
 {
-  return (hit->instID[0] != RTC_INVALID_GEOMETRY_ID ? hit->instID[0] : hit->geomID) / 2;
+  return kernel_embree_get_object(hit->instID, hit->geomID);
 }
 
 /* The placement of a hit on a nested object (USD Nodes ADR 0082 › E2): each instance array level's element (Embree's
@@ -293,7 +314,7 @@ ccl_device_forceinline void kernel_embree_filter_intersection_func_impl(
 ccl_device_forceinline int custom_intersect_get_object(const RTCRayQueryContext &ctx,
                                                        unsigned int geom_id)
 {
-  return ((ctx.instID[0] != RTC_INVALID_GEOMETRY_ID) ? ctx.instID[0] : geom_id) / 2;
+  return kernel_embree_get_object(ctx.instID, geom_id);
 }
 
 ccl_device_forceinline void kernel_embree_custom_intersection_func_impl(

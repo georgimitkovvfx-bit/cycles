@@ -646,9 +646,26 @@ void BVH2::pack_instances(size_t nodes_size, size_t leaf_nodes_size)
   /* Nested objects lead to their levels' BVHs, the innermost to the geometry merged above. */
   pack.instance_bvh_roots.clear();
   for (size_t i = 0; i < objects.size(); i++) {
-    if (objects[i]->instance_root && objects[i]->instance_levels_offset >= 0) {
-      pack_nested_levels(objects[i], int(i));
+    const Object *const ob = objects[i];
+    if (!ob->instance_root || ob->instance_levels_offset < 0) {
+      continue;
     }
+    if (const InstanceAsset *asset = ob->instance_asset) {
+      /* Its own geometry: for the ray entering it inside the asset, and local queries. */
+      int num_levels = 0;
+      for (const InstanceArray *array = ob->instance_root; array;
+           array = array->object ? nullptr : array->group->arrays[0])
+      {
+        num_levels++;
+      }
+      reserve_nested_roots(ob->instance_levels_offset + num_levels + 1);
+      pack.instance_bvh_roots[ob->instance_levels_offset + num_levels - 1] = pack.object_node[i];
+      if (asset->is_first(ob)) {
+        pack_nested_asset(asset, int(i));
+      }
+      continue;
+    }
+    pack_nested_levels(objects[i], int(i));
   }
 }
 
@@ -660,7 +677,7 @@ unique_ptr<BVHNode> build_level_node(const vector<BoundBox> &bounds,
                                      vector<int> &order,
                                      const int begin,
                                      const int end,
-                                     const uint visibility)
+                                     const vector<uint> &visibility)
 {
   BoundBox box = BoundBox::empty;
   BoundBox centres = BoundBox::empty;
@@ -669,7 +686,8 @@ unique_ptr<BVHNode> build_level_node(const vector<BoundBox> &bounds,
     centres.grow(bounds[order[i]].center());
   }
   if (end - begin == 1) {
-    return make_unique<LeafNode>(box, visibility, begin, end);
+    return make_unique<LeafNode>(
+        box, visibility.size() == 1 ? visibility[0] : visibility[order[begin]], begin, end);
   }
   const float3 size = centres.size();
   const int axis = (size.x >= size.y && size.x >= size.z) ? 0 : (size.y >= size.z ? 1 : 2);
@@ -692,6 +710,10 @@ int BVH2::append_packed(const PackedBVH &other)
 
   const auto append = [](auto &to, const auto &from) {
     const size_t start = to.size();
+    if (start + from.size() > to.capacity()) {
+      to.reserve((start + from.size()) +
+                 (start + from.size()) / 4); /* called once per level: not a copy each */
+    }
     to.resize(start + from.size());
     std::copy_n(from.data(), from.size(), to.data() + start);
   };
@@ -735,45 +757,96 @@ void BVH2::pack_nested_levels(Object *ob, const int object_index)
   InstanceExpansion::chain_bounds(ob, &element_bounds);
   const int num_levels = int(element_bounds.size());
   const int offset = ob->instance_levels_offset;
-  if (pack.instance_bvh_roots.size() < size_t(offset + num_levels)) {
-    const size_t old_size = pack.instance_bvh_roots.size();
-    pack.instance_bvh_roots.resize(offset + num_levels);
-    std::fill_n(pack.instance_bvh_roots.data() + old_size, offset + num_levels - old_size, 0);
-  }
-  const uint visibility = ob->visibility_for_tracing();
+  reserve_nested_roots(offset + num_levels);
+  const vector<uint> visibility(1, ob->visibility_for_tracing());
 
   /* Innermost first: each level's elements lead to the BVH of the level inside them. */
   int child_root = pack.object_node[object_index]; /* the geometry, merged by pack_instances */
   for (int level = num_levels - 1; level >= 0; level--) {
-    const vector<BoundBox> &bounds = element_bounds[level];
     pack.instance_bvh_roots[offset + level] = child_root;
-    if (bounds.empty()) {
-      child_root = 0;
-      continue;
-    }
-    vector<int> order(bounds.size());
-    for (size_t e = 0; e < order.size(); e++) {
-      order[e] = int(e);
-    }
-    unique_ptr<BVHNode> root = build_level_node(bounds, order, 0, int(order.size()), visibility);
+    child_root = append_nested_level(element_bounds[level], {}, visibility);
+  }
+  pack.object_node[object_index] = child_root;
+}
 
-    BVHParams level_params = params;
-    level_params.top_level = false;
-    level_params.use_unaligned_nodes = false;
-    BVH2 level_bvh(level_params, {}, {});
-    PackedBVH &level_pack = level_bvh.pack;
-    level_pack.prim_index.resize(order.size());
-    level_pack.prim_type.resize(order.size());
-    level_pack.prim_object.resize(order.size());
-    level_pack.prim_visibility.resize(order.size());
-    for (size_t i = 0; i < order.size(); i++) {
-      level_pack.prim_index[i] = -1;   /* an instance leaf */
-      level_pack.prim_type[i] = 0;
-      level_pack.prim_object[i] = order[i]; /* the element */
-      level_pack.prim_visibility[i] = visibility;
+void BVH2::reserve_nested_roots(const size_t size)
+{
+  const size_t old_size = pack.instance_bvh_roots.size();
+  if (old_size >= size) {
+    return;
+  }
+  if (size > pack.instance_bvh_roots.capacity()) {
+    pack.instance_bvh_roots.reserve(size + size / 4);
+  }
+  pack.instance_bvh_roots.resize(size);
+  std::fill_n(pack.instance_bvh_roots.data() + old_size, size - old_size, 0);
+}
+
+/* A BVH with an instance leaf per bounds, appended; returns its root. The leaves lead to
+ * `prim_object` (none: their number, a level's elements), with a visibility each or one for all.
+ */
+int BVH2::append_nested_level(const vector<BoundBox> &bounds,
+                              const vector<int> &prim_object,
+                              const vector<uint> &visibility)
+{
+  if (bounds.empty()) {
+    return 0;
+  }
+  vector<int> order(bounds.size());
+  for (size_t e = 0; e < order.size(); e++) {
+    order[e] = int(e);
+  }
+  unique_ptr<BVHNode> root = build_level_node(bounds, order, 0, int(order.size()), visibility);
+
+  BVHParams level_params = params;
+  level_params.top_level = false;
+  level_params.use_unaligned_nodes = false;
+  BVH2 level_bvh(level_params, {}, {});
+  PackedBVH &level_pack = level_bvh.pack;
+  level_pack.prim_index.resize(order.size());
+  level_pack.prim_type.resize(order.size());
+  level_pack.prim_object.resize(order.size());
+  level_pack.prim_visibility.resize(order.size());
+  for (size_t i = 0; i < order.size(); i++) {
+    level_pack.prim_index[i] = -1; /* an instance leaf */
+    level_pack.prim_type[i] = 0;
+    level_pack.prim_object[i] = prim_object.empty() ? order[i] : prim_object[order[i]];
+    level_pack.prim_visibility[i] = visibility.size() == 1 ? visibility[0] : visibility[order[i]];
+  }
+  level_bvh.pack_nodes(root.get());
+  return append_packed(level_pack);
+}
+
+void BVH2::pack_nested_asset(const InstanceAsset *asset, const int object_index)
+{
+  vector<std::pair<Object *, BoundBox>> object_bounds;
+  vector<vector<BoundBox>> element_bounds;
+  InstanceExpansion::asset_bounds(asset, object_bounds, element_bounds);
+  if (object_bounds.empty()) {
+    pack.object_node[object_index] = 0;
+    return;
+  }
+  vector<BoundBox> bounds;
+  vector<int> indices;
+  vector<uint> visibility;
+  for (const auto &[object, box] : object_bounds) {
+    bounds.push_back(box);
+    indices.push_back(object->get_device_index());
+    visibility.push_back(object->visibility_for_tracing());
+  }
+
+  /* Innermost first. The first object's roots: each level's inside, but the innermost's is its own
+   * geometry's, and the asset's is in the entry after (InstanceExpansion::device_update). */
+  const int num_levels = int(element_bounds.size());
+  const int offset = asset->objects[0]->instance_levels_offset;
+  int child_root = append_nested_level(bounds, indices, visibility);
+  pack.instance_bvh_roots[offset + num_levels] = child_root;
+  const vector<uint> all(1, asset->visibility_for_tracing());
+  for (int level = num_levels - 1; level >= 0; level--) {
+    if (level < num_levels - 1) {
+      pack.instance_bvh_roots[offset + level] = child_root;
     }
-    level_bvh.pack_nodes(root.get());
-    child_root = append_packed(level_pack);
+    child_root = append_nested_level(element_bounds[level], {}, all);
   }
   pack.object_node[object_index] = child_root;
 }

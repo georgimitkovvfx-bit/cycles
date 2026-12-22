@@ -40,6 +40,14 @@ class BVHOptiX : public BVH {
     unique_ptr<BVHOptiX> bvh;
   };
   unordered_multimap<uint64_t, NestedLevel> nested_levels;
+  /* And per asset (InstanceAsset, by its first object) the IAS of its objects, inside the
+   * innermost level's: with what it was built from, kept while that is the same. */
+  struct NestedAsset {
+    vector<char> instances;       /* the OptixInstances */
+    vector<uint64_t> generations; /* the objects' BLAS builds */
+    unique_ptr<BVHOptiX> bvh;
+  };
+  unordered_map<const Object *, NestedAsset> nested_assets;
 
   BVHOptiX(const BVHParams &params,
            const vector<Geometry *> &geometry,

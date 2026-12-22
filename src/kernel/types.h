@@ -29,6 +29,11 @@ RTC_NAMESPACE_USE
 /* Instance array levels a nested object may have in Cycles' own BVH (Embree's: RTC_MAX_INSTANCE_LEVEL_COUNT). */
 #define BVH_MAX_INSTANCE_LEVELS 4
 
+/* In the instance id (OptiX) of an object inside its asset's acceleration structure, beside its
+ * index: the hit's object is this one, not the top level's. Above every index and element
+ * (OptiXDevice::build_bvh). */
+#define OPTIX_INSTANCE_IN_ASSET (1u << 27)
+
 #ifdef __APPLE__
 #  include <TargetConditionals.h>
 #endif
@@ -1525,7 +1530,10 @@ struct KernelObjectInstance {
   /* Its placements' random ids an application gave (InstanceArray::placement_random_ids, USD Nodes plan 32 › B2):
    * from here in instance_placement_random_ids, by flattened index; -1 without. */
   int placement_random_offset;
-  int pad[3];
+  /* One of an asset's objects (InstanceAsset): its levels' acceleration structure holds the asset,
+   * whose own holds each object by its transform. */
+  int in_asset;
+  int pad[2];
 };
 static_assert_align(KernelObjectInstance, 16);
 

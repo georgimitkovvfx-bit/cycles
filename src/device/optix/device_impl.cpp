@@ -1814,6 +1814,8 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     /* What this build does not take from the last one is freed (delayed) when it ends. */
     unordered_multimap<uint64_t, BVHOptiX::NestedLevel> previous_levels;
     previous_levels.swap(bvh_optix->nested_levels);
+    unordered_map<const Object *, BVHOptiX::NestedAsset> previous_assets;
+    previous_assets.swap(bvh_optix->nested_assets);
 
     optixDeviceContextGetProperty(context,
                                   OPTIX_DEVICE_PROPERTY_LIMIT_MAX_INSTANCE_ID,
@@ -1821,6 +1823,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
                                   sizeof(max_num_instances));
     /* Do not count first bit, which is used to distinguish instanced and non-instanced objects. */
     max_num_instances >>= 1;
+    max_num_instances = min(max_num_instances, OPTIX_INSTANCE_IN_ASSET - 1);
     if (bvh->objects.size() > max_num_instances) {
       progress.set_error(
           "Failed to build OptiX acceleration structure because there are too many instances");
@@ -1836,7 +1839,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
     if (pipeline_options.usesMotionBlur) {
       size_t total_motion_transform_size = 0;
       for (Object *const ob : bvh->objects) {
-        if (ob->is_traceable() && ob->use_motion() && !ob->instance_root) {
+        if (ob->is_traceable() && ob->use_motion() && (!ob->instance_root || ob->instance_asset)) {
           total_motion_transform_size = align_up(total_motion_transform_size,
                                                  OPTIX_TRANSFORM_BYTE_ALIGNMENT);
           const size_t motion_keys = max(ob->get_motion().size(), (size_t)2) - 2;
@@ -1850,6 +1853,11 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       bvh_optix->motion_transform_data->alloc_to_device(total_motion_transform_size);
     }
 
+    /* An asset's objects (InstanceAsset) get their instances here as every object, but inside the
+     * asset's own IAS, which gets one entry for all of them below. */
+    vector<AssetInstances> assets;
+    unordered_map<const InstanceAsset *, size_t> asset_index;
+
     for (Object *ob : bvh->objects) {
       /* Skip non-traceable objects. */
       if (!ob->is_traceable()) {
@@ -1862,7 +1870,17 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
         continue;
       }
 
-      OptixInstance &instance = instances[num_instances++];
+      const InstanceAsset *const asset = ob->instance_asset;
+      if (asset) {
+        const auto [found, added] = asset_index.emplace(asset, assets.size());
+        if (added) {
+          assets.push_back({asset, {}, {}});
+        }
+        assets[found->second].instances.emplace_back();
+        assets[found->second].generations.push_back(blas->generation);
+      }
+      OptixInstance &instance = asset ? assets[asset_index[asset]].instances.back() :
+                                        instances[num_instances++];
       memset(&instance, 0, sizeof(instance));
 
       /* Clear transform to identity matrix. */
@@ -1871,7 +1889,7 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       instance.transform[10] = 1.0f;
 
       /* Set user instance ID to object index. */
-      instance.instanceId = ob->get_device_index();
+      instance.instanceId = ob->get_device_index() | (asset ? OPTIX_INSTANCE_IN_ASSET : 0);
 
       /* Add some of the object visibility bits to the mask.
        * __prim_visibility contains the combined visibility bits of all instances, so is not
@@ -1925,9 +1943,15 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 
       /* A nested object (USD Nodes ADR 0082 › E5): the outermost of its levels' IASes, the identity here (its own
        * transform and motion are the innermost level's). */
-      if (ob->instance_root) {
-        const OptixTraversableHandle nested = build_nested_levels(
-            bvh_optix, previous_levels, ob, handle, instance, max_num_instances, progress);
+      if (ob->instance_root && !asset) {
+        const OptixTraversableHandle nested = build_nested_levels(bvh_optix,
+                                                                  previous_levels,
+                                                                  ob,
+                                                                  handle,
+                                                                  blas->generation,
+                                                                  instance,
+                                                                  max_num_instances,
+                                                                  progress);
         if (nested == 0) {
           return;
         }
@@ -2017,6 +2041,43 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       }
     }
 
+    /* The assets: their objects' IAS, their levels' around it, and an entry in the TLAS by their
+     * first object. */
+    for (const AssetInstances &objects : assets) {
+      const Object *const first = objects.asset->objects[0];
+      OptixInstance &instance = instances[num_instances++];
+      memset(&instance, 0, sizeof(instance));
+      instance.transform[0] = 1.0f;
+      instance.transform[5] = 1.0f;
+      instance.transform[10] = 1.0f;
+      instance.instanceId = first->get_device_index();
+      bool moving = false;
+      for (const OptixInstance &object : objects.instances) {
+        instance.visibilityMask |= object.visibilityMask;
+        instance.flags = object.flags; /* the same for all objects */
+      }
+      for (const Object *object : objects.asset->objects) {
+        moving |= pipeline_options.usesMotionBlur && object->use_motion();
+      }
+      OptixTraversableHandle handle = 0;
+      const uint64_t generation = build_nested_asset(
+          bvh_optix, previous_assets, objects, moving, handle, progress);
+      if (generation == 0) {
+        return;
+      }
+      instance.traversableHandle = build_nested_levels(bvh_optix,
+                                                       previous_levels,
+                                                       first,
+                                                       handle,
+                                                       generation,
+                                                       instance,
+                                                       max_num_instances,
+                                                       progress);
+      if (instance.traversableHandle == 0) {
+        return;
+      }
+    }
+
     /* Upload instance descriptions. */
     instances.resize(num_instances);
     instances.copy_to_device();
@@ -2055,15 +2116,63 @@ static void optix_srt_from_decomposed(OptixSRTData &srt, const DecomposedTransfo
   srt.tz = decomp.y.z;
 }
 
-/* Innermost first, as Embree's (BVHEmbree::add_instance_arrays): the innermost level's elements instance the object's
- * geometry, each element's transform times the object's own (its motion, step by step, when it moves); each outer
- * level's elements instance the IAS below. An element's instance id is its index, which the kernel weighs with the
- * level's stride (the placement, as Embree's instPrimID and Cycles' own BVH give it). */
+/* The IAS of an asset's objects (InstanceAsset), each instance with the object's own transform (or
+ * motion transform, in the TLAS's buffer: not kept then) and its index as the instance id. Returns
+ * its generation, 0 on failure. */
+uint64_t OptiXDevice::build_nested_asset(
+    BVHOptiX *top,
+    unordered_map<const Object *, BVHOptiX::NestedAsset> &previous,
+    const AssetInstances &objects,
+    const bool moving,
+    OptixTraversableHandle &handle,
+    Progress &progress)
+{
+  BVHOptiX::NestedAsset wanted;
+  const char *const bytes = reinterpret_cast<const char *>(objects.instances.data());
+  wanted.instances.assign(bytes, bytes + objects.instances.size() * sizeof(OptixInstance));
+  wanted.generations = objects.generations;
+  const Object *const first = objects.asset->objects[0];
+  const auto had = previous.find(first);
+  if (had != previous.end() && !moving && had->second.generations == wanted.generations &&
+      had->second.instances == wanted.instances)
+  {
+    wanted.bvh = std::move(had->second.bvh);
+  }
+  else {
+    device_vector<OptixInstance> instances(this, "optix asset instances", MEM_READ_ONLY);
+    OptixInstance *const data = instances.alloc(objects.instances.size());
+    std::copy(objects.instances.begin(), objects.instances.end(), data);
+    instances.copy_to_device();
+
+    OptixBuildInput build_input = {};
+    build_input.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
+    build_input.instanceArray.instances = instances.device_pointer;
+    build_input.instanceArray.numInstances = objects.instances.size();
+    wanted.bvh = make_unique<BVHOptiX>(
+        top->params, vector<Geometry *>(), vector<Object *>(), this);
+    if (!build_optix_bvh(wanted.bvh.get(), OPTIX_BUILD_OPERATION_BUILD, build_input, 0)) {
+      progress.set_error("Failed to build OptiX acceleration structure");
+      return 0;
+    }
+  }
+  handle = wanted.bvh->traversable_handle;
+  const uint64_t generation = wanted.bvh->generation;
+  top->nested_assets[first] = std::move(wanted);
+  return generation;
+}
+
+/* Innermost first, as Embree's (BVHEmbree::add_instance_arrays): the innermost level's elements
+ * instance the object's geometry (or its asset's IAS, whose instances have the objects' own
+ * transforms and motion), each element's transform times the object's own (its motion, step by
+ * step, when it moves); each outer level's elements instance the IAS below. An element's instance
+ * id is its index, which the kernel weighs with the level's stride (the placement, as Embree's
+ * instPrimID and Cycles' own BVH give it). */
 OptixTraversableHandle OptiXDevice::build_nested_levels(
     BVHOptiX *top,
     unordered_multimap<uint64_t, BVHOptiX::NestedLevel> &previous,
     const Object *ob,
     OptixTraversableHandle geometry,
+    const uint64_t geometry_generation,
     const OptixInstance &object_instance,
     const unsigned int max_instance_id,
     Progress &progress)
@@ -2076,6 +2185,7 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
   }
 
   OptixTraversableHandle child = geometry;
+  const bool asset = ob->instance_asset != nullptr;
   for (int level = int(chain.size()) - 1; level >= 0; level--) {
     const vector<vector<Transform>> &steps = chain[level]->steps;
     const size_t count = chain[level]->size();
@@ -2085,7 +2195,7 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
     }
     const bool innermost = level == int(chain.size()) - 1;
     const array<Transform> &own_motion = ob->get_motion();
-    const bool own_moves = innermost && ob->use_motion() && !own_motion.empty();
+    const bool own_moves = innermost && !asset && ob->use_motion() && !own_motion.empty();
     const bool moving = pipeline_options.usesMotionBlur &&
                         max(steps.size(), own_moves ? size_t(own_motion.size()) : size_t(1)) > 1;
     const size_t num_steps = moving ? max(steps.size(), own_moves ? size_t(own_motion.size()) : size_t(1)) : 1;
@@ -2093,7 +2203,7 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
     const auto element_transform = [&](const size_t step, const size_t e) {
       const size_t s = moving ? min(step, steps.size() - 1) : steps.size() / 2;
       Transform tfm = steps[s][e];
-      if (innermost) {
+      if (innermost && !asset) {
         tfm = tfm * (own_moves && moving ? own_motion[min(step, size_t(own_motion.size()) - 1)] :
                                            ob->get_tfm());
       }
@@ -2102,9 +2212,8 @@ OptixTraversableHandle OptiXDevice::build_nested_levels(
 
     BVHOptiX::NestedLevel wanted;
     wanted.child = child;
-    wanted.child_generation = innermost ? static_cast<const BVHOptiX *>(ob->get_geometry()->bvh.get())->generation :
-                                          0;
-    wanted.object_tfm = innermost ? ob->get_tfm() : transform_identity();
+    wanted.child_generation = innermost ? geometry_generation : 0;
+    wanted.object_tfm = (innermost && !asset) ? ob->get_tfm() : transform_identity();
     wanted.visibility_mask = object_instance.visibilityMask;
     wanted.flags = object_instance.flags;
     wanted.sbt_offset = innermost ? object_instance.sbtOffset : 0;

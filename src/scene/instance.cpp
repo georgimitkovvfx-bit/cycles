@@ -85,7 +85,67 @@ Transform element_transform(const InstanceArray *array,
   return key_at(keys.data(), count, step, num_steps);
 }
 
+/* InstanceArray::placement_key: two hashes over the transforms' words, each of 64 bits. */
+void hash_placements(InstanceArray &array)
+{
+  uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
+  const auto add = [&](const uint64_t word) {
+    a = (a ^ word) * 0xFF51AFD7ED558CCDull;
+    a ^= a >> 32;
+    b = (((b << 31) | (b >> 33)) + word) * 0x9FB21C651E98DF25ull;
+    b ^= b >> 29;
+  };
+  add(array.steps.size());
+  for (const vector<Transform> &step : array.steps) {
+    add(step.size());
+    for (const Transform &tfm : step) {
+      uint64_t words[sizeof(Transform) / sizeof(uint64_t)];
+      std::memcpy(words, &tfm, sizeof(words));
+      for (const uint64_t word : words) {
+        add(word);
+      }
+    }
+  }
+  array.placement_key[0] = a;
+  array.placement_key[1] = b;
+}
+
+struct ChainKeyHash {
+  size_t operator()(const std::pair<uint64_t, uint64_t> &key) const
+  {
+    return size_t(key.first);
+  }
+};
+
 }  // namespace
+
+bool InstanceAsset::is_traceable() const
+{
+  return std::any_of(
+      objects.begin(), objects.end(), [](const Object *object) { return object->is_traceable(); });
+}
+
+BoundBox InstanceAsset::bounds() const
+{
+  BoundBox all = BoundBox::empty;
+  for (const Object *object : objects) {
+    if (object->is_traceable()) {
+      all.grow(object->bounds);
+    }
+  }
+  return all;
+}
+
+uint InstanceAsset::visibility_for_tracing() const
+{
+  uint visibility = 0;
+  for (const Object *object : objects) {
+    if (object->is_traceable()) {
+      visibility |= object->visibility_for_tracing();
+    }
+  }
+  return visibility;
+}
 
 NODE_DEFINE(InstanceExpansion)
 {
@@ -138,6 +198,15 @@ size_t InstanceExpansion::num_nested_placements() const
         count += array->size() * placements_per_element(array);
       }
     }
+  }
+  return count;
+}
+
+size_t InstanceExpansion::num_nested_structures() const
+{
+  size_t count = num_nested();
+  for (const unique_ptr<InstanceAsset> &asset : assets_) {
+    count -= asset->objects.size() - 1;
   }
   return count;
 }
@@ -255,9 +324,9 @@ bool InstanceExpansion::nesting_changed(Scene *scene)
   if (!expansion || expansion->placed_.empty()) {
     return false;
   }
-  const bool nests = device_nests(scene);
+  const std::unordered_set<const InstanceArray *> nests = expansion->arrays_to_nest(scene);
   for (const auto &[array, objects] : expansion->placed_) {
-    if (expansion->nested_now(array) != (nests && chain_nests(scene, array))) {
+    if (expansion->nested_now(array) != (nests.count(array) != 0)) {
       return true;
     }
   }
@@ -266,7 +335,12 @@ bool InstanceExpansion::nesting_changed(Scene *scene)
 
 void InstanceExpansion::generate(Scene *scene, Progress &progress)
 {
-  const bool nests = device_nests(scene);
+  parallel_for(size_t(0), arrays_.size(), [&](const size_t i) {
+    if (arrays_[i]->modified) {
+      hash_placements(*arrays_[i]);
+    }
+  });
+  const std::unordered_set<const InstanceArray *> nests = arrays_to_nest(scene);
   std::unordered_set<const InstanceArray *> inner;
   for (const unique_ptr<InstanceGroup> &group : groups_) {
     inner.insert(group->arrays.begin(), group->arrays.end());
@@ -289,7 +363,7 @@ void InstanceExpansion::generate(Scene *scene, Progress &progress)
     }
     /* Unmodified arrays too when the decision changed: the light tree turned off, OSL on, a shader made emissive or
      * position-dependent (USD Nodes plan 37 > D4: the old nesting stayed, wrong light or volumes). */
-    const bool nest = nests && chain_nests(scene, array.get());
+    const bool nest = nests.count(array.get()) != 0;
     if (!subtree_modified(array.get()) && placed_.count(array.get()) && nested_now(array.get()) == nest) {
       continue;
     }
@@ -466,11 +540,11 @@ const Object *InstanceExpansion::chain_prototype(const InstanceArray *root)
   return nullptr;
 }
 
-/* A nested array has an acceleration structure of its own, about 0.25 ms to build on OptiX whatever its size, where an
- * expanded instance costs about 1 KB. Measured on 10,000 arrays (RTX 3090): of 8 and 16 instances nesting
- * takes 2.5 s more and saves next to no memory, of 64 the time is even and it saves 550 MB. A plant of Moana's is
- * 31,175 arrays of about 7: 30 s expanded, 41 s nested, in the same memory. The variable is for the tests, whose
- * arrays are small. */
+/* A nested array, or an asset of them, has acceleration structures of its own, about 0.25 ms each
+ * to build on OptiX whatever its size, where an expanded placement costs about 1 KB. Measured on
+ * 10,000 arrays of one mesh (RTX 3090): of 8 and 16 placements nesting takes 2.5 s more and saves
+ * next to no memory, of 64 the time is even and it saves 550 MB. So: the placements of all the
+ * asset's meshes. The variable is for the tests, whose arrays are small. */
 static size_t min_nested_placements()
 {
   static const size_t min_placements = [] {
@@ -480,7 +554,114 @@ static size_t min_nested_placements()
   return min_placements;
 }
 
-bool InstanceExpansion::chain_nests(const Scene *scene, const InstanceArray *root)
+bool InstanceExpansion::chain_shares(const InstanceArray *root)
+{
+  /* The asset is one more level, for Embree too; a volume's placement is entered by its own (the
+   * volume traversals skip a top level entry whose object has none). */
+#if defined(WITH_EMBREE) && RTC_MAX_INSTANCE_LEVEL_COUNT > 1
+  const int max_levels = std::min(RTC_MAX_INSTANCE_LEVEL_COUNT, BVH_MAX_INSTANCE_LEVELS);
+#else
+  const int max_levels = BVH_MAX_INSTANCE_LEVELS;
+#endif
+  int levels = 1;
+  for (const InstanceArray *array = root; array;
+       array = array->object ? nullptr : array->group->arrays[0])
+  {
+    if (++levels > max_levels) {
+      return false;
+    }
+  }
+  for (const Node *node : chain_prototype(root)->get_geometry()->get_used_shaders()) {
+    if (static_cast<const Shader *>(node)->has_volume) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::pair<uint64_t, uint64_t> InstanceExpansion::chain_key(const InstanceArray *root)
+{
+  std::pair<uint64_t, uint64_t> key(0, 0);
+  for (const InstanceArray *array = root; array;
+       array = array->object ? nullptr : array->group->arrays[0])
+  {
+    key.first = (key.first ^ array->placement_key[0]) * 0xFF51AFD7ED558CCDull;
+    key.first ^= key.first >> 32;
+    key.second = (((key.second << 31) | (key.second >> 33)) + array->placement_key[1]) *
+                 0x9FB21C651E98DF25ull;
+    key.second ^= key.second >> 29;
+  }
+  return key;
+}
+
+std::unordered_set<const InstanceArray *> InstanceExpansion::arrays_to_nest(
+    const Scene *scene) const
+{
+  std::unordered_set<const InstanceArray *> result;
+  if (arrays_.empty() || !device_nests(scene)) {
+    return result;
+  }
+  std::unordered_set<const InstanceArray *> inner;
+  for (const unique_ptr<InstanceGroup> &group : groups_) {
+    inner.insert(group->arrays.begin(), group->arrays.end());
+  }
+  std::unordered_map<std::pair<uint64_t, uint64_t>, vector<const InstanceArray *>, ChainKeyHash>
+      assets;
+  const size_t min_placements = min_nested_placements();
+  const auto add = [&](const vector<const InstanceArray *> &arrays) {
+    /* One placement has nothing to share. */
+    const size_t placements = arrays[0]->size() * placements_per_element(arrays[0]);
+    if (placements * arrays.size() >= min_placements && (placements > 1 || min_placements == 1)) {
+      result.insert(arrays.begin(), arrays.end());
+    }
+  };
+  for (const unique_ptr<InstanceArray> &array : arrays_) {
+    if (inner.count(array.get()) || !chain_can_nest(scene, array.get())) {
+      continue;
+    }
+    if (chain_shares(array.get())) {
+      assets[chain_key(array.get())].push_back(array.get());
+    }
+    else {
+      add({array.get()});
+    }
+  }
+  for (const auto &[key, arrays] : assets) {
+    add(arrays);
+  }
+  return result;
+}
+
+void InstanceExpansion::form_assets(Scene *scene)
+{
+  std::unordered_map<std::pair<uint64_t, uint64_t>, vector<Object *>, ChainKeyHash> alike;
+  vector<const vector<Object *> *> in_order;
+  for (Object *object : scene->objects) {
+    if (object->instance_asset) {
+      object->instance_asset = nullptr;
+    }
+    if (object->instance_root && chain_shares(object->instance_root)) {
+      vector<Object *> &objects = alike[chain_key(object->instance_root)];
+      if (objects.empty()) {
+        in_order.push_back(&objects);
+      }
+      objects.push_back(object);
+    }
+  }
+  assets_.clear();
+  for (const vector<Object *> *objects : in_order) {
+    if (objects->size() < 2) {
+      continue;
+    }
+    assets_.push_back(make_unique<InstanceAsset>());
+    assets_.back()->objects = *objects;
+    for (Object *object : *objects) {
+      object->instance_asset = assets_.back().get();
+    }
+  }
+}
+
+bool InstanceExpansion::chain_can_nest(const Scene *scene, const InstanceArray *root)
 {
   /* A chain (each group holds one array: the delegate's per-prim chains) of up to the device's levels, without what
    * the first version flattens: prototypes whose shading keys on one object index or transform (position-dependent
@@ -506,9 +687,6 @@ bool InstanceExpansion::chain_nests(const Scene *scene, const InstanceArray *roo
       return false;
     }
     array = array->object ? nullptr : array->group->arrays[0];
-  }
-  if (root->size() * placements_per_element(root) < min_nested_placements()) {
-    return false;
   }
   const Geometry *geom = prototype->get_geometry();
   if (geom->is_light() || prototype->get_is_bake_target() ||
@@ -620,8 +798,42 @@ int InstanceExpansion::num_overlapping_placements(const Object *object, const in
 
 BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<BoundBox>> *element_bounds)
 {
+  return level_bounds(
+      object->instance_root, object->get_geometry()->bounds, object, element_bounds);
+}
+
+void InstanceExpansion::asset_bounds(const InstanceAsset *asset,
+                                     vector<std::pair<Object *, BoundBox>> &object_bounds,
+                                     vector<vector<BoundBox>> &element_bounds)
+{
+  BoundBox all = BoundBox::empty;
+  for (Object *object : asset->objects) {
+    if (!object->is_traceable()) {
+      continue;
+    }
+    const BoundBox &local = object->get_geometry()->bounds;
+    BoundBox bounds = BoundBox::empty;
+    for (const Transform &tfm : object->get_motion()) {
+      bounds.grow(local.transformed(&tfm));
+    }
+    if (object->get_motion().empty()) {
+      bounds = local.transformed(&object->get_tfm());
+    }
+    object_bounds.emplace_back(object, bounds);
+    all.grow(bounds);
+  }
+  level_bounds(asset->objects[0]->instance_root, all, nullptr, &element_bounds);
+}
+
+/* The bounds of a chain's placements of `child`: the geometry of `object`, placed with its own
+ * transform, or without one what an asset's objects take together. */
+BoundBox InstanceExpansion::level_bounds(const InstanceArray *root,
+                                         BoundBox child,
+                                         const Object *object,
+                                         vector<vector<BoundBox>> *element_bounds)
+{
   vector<const InstanceArray *> chain;
-  for (const InstanceArray *array = object->instance_root; array;
+  for (const InstanceArray *array = root; array;
        array = array->object ? nullptr : array->group->arrays[0])
   {
     chain.push_back(array);
@@ -631,14 +843,15 @@ BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<Bou
   }
   /* Innermost first: each element's bounds are its child's (the geometry with the object's own transform, or the
    * level inside it) in its parent's space, at every motion step (the object's own steps too). */
-  const array<Transform> &own_motion = object->get_motion();
-  BoundBox child = object->get_geometry()->bounds;
+  const array<Transform> no_motion;
+  const array<Transform> &own_motion = object ? object->get_motion() : no_motion;
+  const Transform own_tfm = object ? object->get_tfm() : transform_identity();
   for (int level = int(chain.size()) - 1; level >= 0; level--) {
     const vector<vector<Transform>> &steps = chain[level]->steps;
     const bool innermost = level == int(chain.size()) - 1;
     const size_t num_steps = std::max(steps.size(), innermost ? size_t(own_motion.size()) : size_t(1));
     const uint64_t revision = chain[level]->revision;
-    const Transform object_tfm = innermost ? object->get_tfm() : transform_identity();
+    const Transform object_tfm = innermost ? own_tfm : transform_identity();
     const bool cached = revision != 0 && !element_bounds && !(innermost && !own_motion.empty());
     InstanceArray::Bounds &known = chain[level]->bounds;
     if (cached && known.revision == revision && known.object_tfm == object_tfm &&
@@ -653,8 +866,9 @@ BoundBox InstanceExpansion::chain_bounds(const Object *object, vector<vector<Bou
       for (size_t s = 0; s < num_steps; s++) {
         Transform tfm = element_transform(chain[level], s, e, num_steps);
         if (innermost) {
-          tfm = tfm * (own_motion.empty() ? object->get_tfm() :
-                                            key_at(own_motion.data(), own_motion.size(), s, num_steps));
+          tfm = tfm * (own_motion.empty() ?
+                           own_tfm :
+                           key_at(own_motion.data(), own_motion.size(), s, num_steps));
         }
         bounds.grow(child.transformed(&tfm));
       }
@@ -684,6 +898,7 @@ vector<InstanceExpansion::BuiltObject> InstanceExpansion::describe(const Scene *
     built.geometry = object->get_geometry();
     built.index = object->index;
     built.levels_offset = object->instance_levels_offset;
+    built.asset = object->instance_asset ? object->instance_asset->objects[0] : nullptr;
     built.tfm = object->get_tfm();
     built.emissive = false;
     for (const Node *node : object->get_geometry()->get_used_shaders()) {
@@ -717,8 +932,9 @@ bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, Device
   for (size_t i = 0; i < now.size(); i++) {
     const BuiltObject &a = built_[i];
     const BuiltObject &b = now[i];
-    if (a.object != b.object || a.geometry != b.geometry || a.index != b.index || a.levels_offset != b.levels_offset ||
-        a.emissive != b.emissive || a.instance_id != b.instance_id || a.levels.size() != b.levels.size())
+    if (a.object != b.object || a.geometry != b.geometry || a.index != b.index ||
+        a.levels_offset != b.levels_offset || a.asset != b.asset || a.emissive != b.emissive ||
+        a.instance_id != b.instance_id || a.levels.size() != b.levels.size())
     {
       return false;
     }
@@ -730,7 +946,10 @@ bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, Device
       {
         return false;
       }
-      total += is.count;
+      /* An asset's tables are its first object's. */
+      if (!b.asset || b.asset == b.object) {
+        total += is.count;
+      }
     }
   }
   if (dscene->instance_transforms.size() != std::max(total, size_t(1)) ||
@@ -744,10 +963,15 @@ bool InstanceExpansion::update_transforms(const vector<BuiltObject> &now, Device
   bool changed = false;
   size_t offset = 0;
   for (size_t i = 0; i < now.size(); i++) {
+    if (now[i].asset && now[i].asset != now[i].object) {
+      continue;
+    }
     const Transform object_tfm = now[i].tfm;
     for (size_t l = 0; l < now[i].levels.size(); l++) {
       const BuiltLevel &level = now[i].levels[l];
-      const bool innermost = level.array->object != nullptr;
+      /* The innermost level's inverse has the object's own transform, but for an asset's objects.
+       */
+      const bool innermost = level.array->object != nullptr && !now[i].asset;
       if (level.revision != built_[i].levels[l].revision || (innermost && !(object_tfm == built_[i].tfm))) {
         const vector<Transform> &centre = level.array->steps[level.array->steps.size() / 2];
         for (size_t e = 0; e < level.count; e++) {
@@ -805,6 +1029,7 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
 {
   InstanceExpansion *const expansion = find(scene);
   if (expansion) {
+    expansion->form_assets(scene);
     vector<BuiltObject> now = describe(scene);
     if (expansion->update_transforms(now, dscene, scene)) {
       expansion->built_ = std::move(now);
@@ -819,7 +1044,7 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   vector<uint> random_ids;
   vector<float> dupli;
   vector<uint> placement_random_ids;
-  object_instance[0] = {-1, 0, 0, -1, -1, {0, 0, 0}};
+  object_instance[0] = {-1, 0, 0, -1, -1, 0, {0, 0}};
   vector<Transform> inverse_transforms;
   vector<DecomposedTransform> motion;
   vector<KernelInstanceAttribute> attributes;
@@ -827,7 +1052,7 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
   static const ustring instance_id("instanceId");
   for (Object *object : scene->objects) {
     KernelObjectInstance &placed = object_instance[object->index];
-    placed = {-1, 0, 0, -1, -1, {0, 0, 0}};
+    placed = {-1, 0, 0, -1, -1, 0, {0, 0}};
     const InstanceArray *root = object->instance_root;
     object->instance_levels_offset = root ? int(levels.size()) : -1;
     object->instance_light_offset = -1;
@@ -885,6 +1110,11 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       }
       return false;
     }();
+    /* An asset's objects have its first one's transforms (made before theirs: it is the first in
+     * the scene's order). */
+    const InstanceAsset *const asset = object->instance_asset;
+    const bool shares = asset && !asset->is_first(object);
+    placed.in_asset = asset != nullptr;
     /* Outer first; each level's stride is the product of the inner levels' counts. */
     const size_t first = levels.size();
     for (const InstanceArray *array = root; array; array = array->object ? nullptr : array->group->arrays[0]) {
@@ -897,10 +1127,18 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       level.num_steps = 1;
       level.random_offset = -1;
       level.dupli_offset = -1;
+      if (shares) {
+        const KernelInstanceLevel &known =
+            levels[asset->objects[0]->instance_levels_offset + (levels.size() - first)];
+        level.transform_offset = known.transform_offset;
+        level.motion_offset = known.motion_offset;
+        level.num_steps = known.num_steps;
+      }
       /* The centre step (the frame) for still use, all steps decomposed when the elements move. */
-      const vector<Transform> &centre = array->steps[array->steps.size() / 2];
+      static const vector<Transform> nothing;
+      const vector<Transform> &centre = shares ? nothing : array->steps[array->steps.size() / 2];
       transforms.insert(transforms.end(), centre.begin(), centre.end());
-      if (array->steps.size() > 1) {
+      if (array->steps.size() > 1 && !shares) {
         level.motion_offset = int(motion.size());
         level.num_steps = int(array->steps.size());
         /* Each element's steps decomposed together: consecutive rotations take the short way. */
@@ -914,10 +1152,11 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
           motion.insert(motion.end(), decomposed.begin(), decomposed.end());
         }
       }
-      /* Cycles' own BVH enters each element through its inverse, the innermost into the geometry's space. */
+      /* Cycles' own BVH enters each element through its inverse, the innermost into the geometry's
+       * space (an asset's into the asset's: each object's own transform follows). */
       for (const Transform &tfm : centre) {
         inverse_transforms.push_back(
-            transform_inverse(array->object ? tfm * object->get_tfm() : tfm));
+            transform_inverse((array->object && !asset) ? tfm * object->get_tfm() : tfm));
       }
       if (array->random_ids.size() == array->size() && array->size()) {
         level.random_offset = int(random_ids.size());
@@ -951,6 +1190,11 @@ void InstanceExpansion::device_update(DeviceScene *dscene, Scene *scene)
       levels[l - 1].stride = levels[l].stride * std::max(levels[l].count, 1u);
     }
     placed.num_levels = int(levels.size() - first);
+    if (asset && !shares) {
+      /* One more, for the root of the asset's own BVH in instance_bvh_roots
+       * (BVH2::pack_nested_asset). */
+      levels.push_back({1, 1, 0, -1, 0, 1, -1, -1});
+    }
   }
   /* An emissive one has an emitter per placement in the light tree. */
   device_update_emitters(dscene, scene);

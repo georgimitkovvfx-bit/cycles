@@ -35,6 +35,7 @@ class ObjectManager;
 /* Object */
 
 class InstanceArray;
+struct InstanceAsset;
 
 class Object : public Node {
  public:
@@ -83,6 +84,9 @@ class Object : public Node {
   /* Nested instancing (USD Nodes ADR 0082 › E2): the root instance array placing this object at every placement,
    * set by InstanceExpansion. Its own transform is then its prototype's, and the kernel composes the levels'. */
   const InstanceArray *instance_root = nullptr;
+  /* The asset it is a mesh of, when others stand at the same placements
+   * (InstanceExpansion::device_update), else null. */
+  const InstanceAsset *instance_asset = nullptr;
   /* Its levels' first entry in the kernel's instance_levels (InstanceExpansion::device_update), for the BVH. */
   int instance_levels_offset = -1;
   /* Its per-placement attributes (instance primvars, instanceId): name, entry in the kernel's instance_attributes,
