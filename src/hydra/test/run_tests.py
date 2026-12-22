@@ -1553,30 +1553,53 @@ def Scope "Render"
 
 
 def test_instance_arrays_with_shadow_linking(render):
-    """USD Nodes plan 37 › D1: a light with a shadow-link collection sends the path through Cycles' shadow-linking
-    kernels, which neither set nor kept the nested placement of the hit: acne and wrong subsurface on nested
-    instances. Here it excludes a far cube only, so nested and expanded placements render alike."""
-    lamp = '''    def SphereLight "lamp" (
+    """A light with a shadow link puts every object of the stage in a shadow set, which kept every chain from nesting
+    (ALab: 0 of 3368, Moana as objects). Nested now, and lit as the expanded objects are, over a ground that shows the
+    shadows of a lamp: the link leaves out a far cube only (the usual kind: everything else casts), the forest (the
+    lamp shines through it), or everything but the forest; both levels moving; subsurface and glowing leaves. The
+    path goes through Cycles' shadow-linking kernels, which keep the hit's placement (USD Nodes plan 37 › D1)."""
+    links = {"far": (1, "excludes", "/world/far"), "forest_out": (1, "excludes", "/world/forest"),
+             "forest_only": (0, "includes", "/world/forest")}
+
+    def linked(arrays, link, motion=False, sss=False, emit=False):
+        root, kind, target = links[link]
+        lamp = f'''    def SphereLight "lamp" (
         prepend apiSchemas = ["CollectionAPI:shadowLink"]
     )
-    {
+    {{
         float inputs:intensity = 300
         float inputs:radius = 0.3
         double3 xformOp:translate = (0, -2, 6)
         uniform token[] xformOpOrder = ["xformOp:translate"]
-        uniform bool collection:shadowLink:includeRoot = 1
-        rel collection:shadowLink:excludes = </world/far>
-    }
-''' + box("far", 60, 60, 60, 1, 1, 1)
-    sun = '    def DistantLight "sun"'
-    for name, sss in (("plain", False), ("sss", True)):
-        on = render(f"shadow_link_arrays_{name}", nested_forest(True, False, False, False, False, sss, False)
-                    .replace(sun, lamp + sun, 1), size=(96, 96), samples=16)
-        off = render(f"shadow_link_objects_{name}", nested_forest(False, False, False, False, False, sss, False)
-                     .replace(sun, lamp + sun, 1), size=(96, 96), samples=16)
+        uniform bool collection:shadowLink:includeRoot = {root}
+        rel collection:shadowLink:{kind} = <{target}>
+    }}
+''' + box("far", 60, 60, 60, 1, 1, 1) + box("ground", 0, 0, -2, 8, 8, 0.1)
+        sun = '    def DistantLight "sun"'
+        stage = nested_forest(arrays, motion, False, False, False, sss, emit).replace(sun, lamp + sun, 1)
+        return stage.replace("float inputs:intensity = 3\n", "float inputs:intensity = 0.3\n", 1)
+
+    images = {}
+    for name, link, options in (("far", "far", {}), ("forest_out", "forest_out", {}), ("forest_only", "forest_only", {}),
+                                ("motion", "far", {"motion": True}), ("sss", "far", {"sss": True}),
+                                ("emit", "far", {"emit": True})):
+        samples = 64 if name in ("sss", "emit") else 16  # random walks and mesh lights: noise
+        on = render(f"shadow_link_arrays_{name}", linked(True, link, **options), size=(96, 96), samples=samples)
+        # the trunks and the leaves, each one nested object
+        assert "CYCLES_USD_RENDER_INSTANCES placed 2 nested 2 (8 instances)" in render.output, (name, render.output[-400:])
+        off = render(f"shadow_link_objects_{name}", linked(False, link, **options), size=(96, 96), samples=samples)
         difference = abs(on - off).max(axis=2)
-        assert abs(on.mean() - off.mean()) < 0.02 * off.mean() and difference.mean() < 0.02, \
-            (name, on.mean(), off.mean(), difference.mean())
+        images[name] = on
+        if name in ("sss", "emit"):  # the same on average
+            assert abs(on.mean() - off.mean()) < 0.02 * off.mean() and difference.mean() < 0.02, \
+                (name, on.mean(), off.mean(), difference.mean())
+        else:
+            assert difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01, \
+                (name, difference.mean(), (difference > 0.02).mean())
+    lighter = (images["forest_out"] - images["far"]).max(axis=2) > 0.05
+    assert lighter.mean() > 0.02, ("the forest left out of the link casts no shadow on the ground", lighter.mean())
+    same = abs(images["forest_only"] - images["far"]).max(axis=2)
+    assert same.mean() < 0.01, ("the forest alone casts the shadows it casts with the rest", same.mean())
 
 
 def test_nested_placements_turned_emissive_between_frames(render):
@@ -1750,6 +1773,124 @@ def Xform "world"
     image = render("scattered_assets", stage, size=(48, 48), samples=4)
     assert "CYCLES_USD_RENDER_INSTANCES placed 1 nested 1 (3 instances)" in render.output, render.output[-500:]
     assert image.mean() > 0.01
+
+
+
+def test_small_instance_arrays_are_expanded(render):
+    """An array of less than 16 instances is placed as objects: its own acceleration structure costs more time than it
+    saves memory (31,175 of about 7 in a plant of Moana's: 41 s nested, 30 s expanded). The same image either way. The
+    other tests nest them all (main sets CYCLES_NESTED_INSTANCES_MIN=1)."""
+    def scatter(name, count, y):
+        points = ", ".join(f"({(i % 8 - 3.5) * 0.9:.2f}, {y + i // 8 * 0.9:.2f}, 0)" for i in range(count))
+        return f"""    def PointInstancer "{name}"
+    {{
+        rel prototypes = [</world/{name}/tile>]
+        int[] protoIndices = [{", ".join("0" * count)}]
+        point3f[] positions = [{points}]
+{box("tile", 0, 0, 0, 0.3, 0.3, 0.1)}    }}
+"""
+    stage = (HEADER % 1) + f"""def Xform "world"
+{{
+{scatter("few", 15, -2)}{scatter("enough", 16, 1)}    def DomeLight "sky"
+    {{
+        float inputs:intensity = 1
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+"""
+    nested = render("small_arrays_nested", stage, size=(48, 48), samples=16)
+    assert "INSTANCES placed 2 nested 2 (31 instances)" in render.output, render.output[-500:]
+    minimum = os.environ.pop("CYCLES_NESTED_INSTANCES_MIN")
+    try:
+        image = render("small_arrays", stage, size=(48, 48), samples=16)
+    finally:
+        os.environ["CYCLES_NESTED_INSTANCES_MIN"] = minimum
+    assert "INSTANCES placed 16 nested 1 (16 instances)" in render.output, render.output[-500:]
+    difference = abs(image - nested).max(axis=2)
+    assert image.mean() > 0.01 and difference.mean() < 2e-3, (image.mean(), difference.mean())
+
+
+def test_linked_instanceable_assets_nest(render):
+    """A native instance has its link categories on its instancer, an entry per instance. A link that takes in the whole
+    stage gives every instance the same ones, which kept each prim of an instanceable asset an object per instance
+    (Moana's plants). The same for all: an instance array, linked as a whole. Different ones (an instance left out of
+    the lamp's shadows): objects. Both as the per-instance objects render, over a ground that shows the shadows."""
+    trees = [f"/world/tree_{i}" for i in range(3)]
+
+    def scene(arrays, collection, root, kind, targets):
+        assets = "".join(f'''    def Xform "tree_{i}" (
+        instanceable = true
+        references = </asset>
+    )
+    {{
+        double3 xformOp:translate = ({(i - 1) * 3}, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+''' for i in range(3))
+        return (HEADER % 1).replace("    metersPerUnit = 1\n", '    metersPerUnit = 1\n    renderSettingsPrimPath = "/Render/settings"\n', 1) + f'''class Xform "asset"
+{{
+{box("leaf", 0, 0, 0, 0.8, 0.8, 0.05)}{box("stem", 0, 0, -1, 0.15, 0.15, 1)}}}
+def Xform "world"
+{{
+{assets}{box("ground", 0, 0, -2.1, 8, 8, 0.1)}{box("far", 60, 60, 60, 1, 1, 1)}    def SphereLight "lamp" (
+        prepend apiSchemas = ["CollectionAPI:{collection}"]
+    )
+    {{
+        float inputs:intensity = 300
+        float inputs:radius = 0.3
+        double3 xformOp:translate = (0, -3, 6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        uniform bool collection:{collection}:includeRoot = {root}
+        rel collection:{collection}:{kind} = [{", ".join(f"<{t}>" for t in targets)}]
+    }}
+    def DomeLight "sky"
+    {{
+        float inputs:intensity = 0.05
+    }}
+    def Camera "cam"
+    {{
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        double3 xformOp:translate = (0, 0, 14)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        rel camera = </world/cam>
+        custom bool cycles:instance_arrays = {1 if arrays else 0}
+    }}
+}}
+'''
+
+    images = {}
+    for name, nests, link in (("shadow", True, ("shadowLink", 1, "excludes", ["/world/far"])),
+                              ("one_out", False, ("shadowLink", 1, "excludes", trees[:1])),
+                              ("light", True, ("lightLink", 0, "includes", trees))):
+        on = render(f"linked_assets_{name}", scene(True, *link), size=(96, 96), samples=16)
+        nested = "CYCLES_USD_RENDER_INSTANCES placed 2 nested 2 (6 instances)" in render.output  # leaf and stem
+        assert nested == nests, (name, render.output[-400:])
+        off = render(f"linked_objects_{name}", scene(False, *link), size=(96, 96), samples=16)
+        difference = abs(on - off).max(axis=2)
+        assert difference.mean() < 2e-3 and (difference > 0.02).mean() < 0.01, \
+            (name, difference.mean(), (difference > 0.02).mean())
+        images[name] = on
+    lighter = (images["one_out"] - images["shadow"]).max(axis=2) > 0.05
+    assert lighter[:, :40].mean() > 0.01 and lighter[:, 56:].mean() < 0.002, \
+        ("only the instance left out casts no shadow", lighter[:, :40].mean(), lighter[:, 56:].mean())
+    ground = images["light"][4:12, 40:56].mean(), images["shadow"][4:12, 40:56].mean()
+    # the ground has the sky alone: 0.05 on the default grey, 0.8 (and a little from the lit trees)
+    assert abs(ground[0] - 0.04) < 0.003 and ground[1] > 0.1, ("the lamp lights the trees, not the ground", ground)
 
 
 def random_forest(arrays: bool, leaf_random: float) -> str:
@@ -2473,7 +2614,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_light_and_shadow_links, test_implicit_cube_and_stage_units, test_catmull_rom_curve,
          test_preview_shading, test_id_aovs, test_primvars_named_as_passes_and_karma_ray_values,
          test_render_vars_of_one_name, test_instance_arrays, test_instance_arrays_between_frames,
-         test_scattered_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
+         test_scattered_instanceable_assets_nest, test_small_instance_arrays_are_expanded,
+         test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
@@ -2494,6 +2636,7 @@ def main() -> int:
     parser.add_argument("--lib", default="", help="the precompiled libraries (OpenImageIO's Python module)")
     parser.add_argument("tests", nargs="*")
     args = parser.parse_args()
+    os.environ["CYCLES_NESTED_INSTANCES_MIN"] = "1"  # the tests' arrays are small: nested all the same
     platform = {"linux": "linux_x64", "darwin": "macos_arm64", "win32": "windows_x64"}.get(sys.platform, "")
     lib = Path(args.lib) if args.lib else REPO / "lib" / platform
     if sys.platform == "linux" and os.environ.get("HYDRA_TESTS_LIBS") != str(lib):

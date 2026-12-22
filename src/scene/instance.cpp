@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <limits>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_set>
 
@@ -465,11 +466,29 @@ const Object *InstanceExpansion::chain_prototype(const InstanceArray *root)
   return nullptr;
 }
 
+/* A nested array has an acceleration structure of its own, about 0.25 ms to build on OptiX whatever its size, where an
+ * expanded instance costs about 1 KB. Measured on 10,000 arrays (RTX 3090): of 8 and 16 instances nesting
+ * takes 2.5 s more and saves next to no memory, of 64 the time is even and it saves 550 MB. A plant of Moana's is
+ * 31,175 arrays of about 7: 30 s expanded, 41 s nested, in the same memory. The variable is for the tests, whose
+ * arrays are small. */
+static size_t min_nested_placements()
+{
+  static const size_t min_placements = [] {
+    const char *value = getenv("CYCLES_NESTED_INSTANCES_MIN");
+    return size_t(value ? std::max(atoi(value), 1) : 16);
+  }();
+  return min_placements;
+}
+
 bool InstanceExpansion::chain_nests(const Scene *scene, const InstanceArray *root)
 {
   /* A chain (each group holds one array: the delegate's per-prim chains) of up to the device's levels, without what
    * the first version flattens: prototypes whose shading keys on one object index or transform (position-dependent
-   * volumes, emission without the light tree, caustics, shadow links, baking). Subsurface, bevel and AO trace the placement's geometry (local queries).
+   * volumes, emission without the light tree, caustics, baking). Subsurface, bevel and AO trace the placement's geometry (local queries).
+   * Shadow links: a blocker's set is the chain's (instances linked one by one are no arrays: the delegate), read by
+   * the object of the hit, and the shadow-linking kernels keep the hit's placement (USD Nodes plan 37 > D1). A light
+   * with a shadow link puts nearly every object in a set: refusing those kept whole scenes from nesting (ALab,
+   * Moana). Only an emitter with a shadow link of its own is expanded still (no host makes one of a chain: untested).
    * Per-element attributes and instanceId are per-placement attributes (ATTR_ELEMENT_INSTANCE); moving levels and a moving prototype are
    * interpolated at the ray's time; a deforming prototype's motion is its geometry's, shared by its placements. */
 #if defined(WITH_EMBREE) && RTC_MAX_INSTANCE_LEVEL_COUNT > 1
@@ -488,10 +507,13 @@ bool InstanceExpansion::chain_nests(const Scene *scene, const InstanceArray *roo
     }
     array = array->object ? nullptr : array->group->arrays[0];
   }
+  if (root->size() * placements_per_element(root) < min_nested_placements()) {
+    return false;
+  }
   const Geometry *geom = prototype->get_geometry();
   if (geom->is_light() || prototype->get_is_bake_target() ||
       prototype->get_is_caustics_caster() || prototype->get_is_caustics_receiver() ||
-      prototype->has_shadow_linking())
+      prototype->get_shadow_set_membership() != LIGHT_LINK_MASK_ALL)
   {
     return false;
   }

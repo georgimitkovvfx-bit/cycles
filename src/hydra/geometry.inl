@@ -17,6 +17,7 @@
 #include "session/session.h"
 #include "util/hash.h"
 
+#include <algorithm>
 #include <optional>
 #include <type_traits>
 
@@ -35,6 +36,31 @@
 HDCYCLES_NAMESPACE_OPEN_SCOPE
 
 extern Transform convert_transform(const GfMatrix4d &matrix);
+
+/* The link categories of a native instancer's instances (HdsiLightLinkingSceneIndex: a list with an entry per instance,
+ * empty without links), when every instance has the same; nothing when they differ. A link that takes in the whole
+ * stage gives every instance the same ones: one instance array, linked as a whole. */
+inline std::optional<VtArray<TfToken>> SharedInstanceCategories(const HdContainerDataSourceHandle &instancerDs)
+{
+  const HdInstanceCategoriesSchema schema = HdInstanceCategoriesSchema::GetFromParent(instancerDs);
+  const HdVectorDataSourceHandle values = schema ? schema.GetCategoriesValues() : nullptr;
+  VtArray<TfToken> first;
+  for (size_t i = 0; values && i < values->GetNumElements(); ++i) {
+    VtArray<TfToken> names;
+    if (HdCategoriesSchema categories{HdContainerDataSource::Cast(values->GetElement(i))}) {
+      names = categories.GetIncludedCategoryNames();
+    }
+    if (i == 0) {
+      first = std::move(names);
+    }
+    else if (names != first && (names.size() != first.size() ||
+                                !std::is_permutation(names.cbegin(), names.cend(), first.cbegin())))
+    {
+      return std::nullopt;
+    }
+  }
+  return first;
+}
 
 template<typename Base, typename CyclesBase>
 HdCyclesGeometry<Base, CyclesBase>::HdCyclesGeometry(const SdfPath &rprimId)
@@ -352,7 +378,15 @@ void HdCyclesGeometry<Base, CyclesBase>::Sync(HdSceneDelegate *sceneDelegate,
         levelDs = parentId.IsEmpty() ? nullptr : GetPrim(sceneDelegate, parentId).dataSource;
       }
       HdVectorDataSourceHandle values;
-      if (HdInstanceCategoriesSchema schema = HdInstanceCategoriesSchema::GetFromParent(instancerDs)) {
+      if (_prototype) {
+        /* An instance array: what its instances share (UseInstanceArrays), for the one prototype. */
+        if (const std::optional<VtArray<TfToken>> same = SharedInstanceCategories(instancerDs)) {
+          for (const TfToken &category : *same) {
+            shared.push_back(category);
+          }
+        }
+      }
+      else if (HdInstanceCategoriesSchema schema = HdInstanceCategoriesSchema::GetFromParent(instancerDs)) {
         values = schema.GetCategoriesValues();
       }
       HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(instancerDs);
@@ -1010,7 +1044,7 @@ bool HdCyclesGeometry<Base, CyclesBase>::UseInstanceArrays(HdSceneDelegate *scen
   const auto *instancer = static_cast<const HdCyclesInstancer *>(
       renderIndex.GetInstancer(Base::GetInstancerId()));
   /* What ADR 0082 flattens first (geometry lights, the bake target and cage), and per-instance data the arrays do
-   * not carry: link categories of single instances, object settings per instance. Cycles decides per chain whether
+   * not carry: link categories that differ between instances, object settings per instance. Cycles decides per chain whether
    * a volume nests (InstanceExpansion::chain_nests). */
   if (!instancer || !_session->UseInstanceArrays() ||
       HdLightSchema::GetFromParent(primDs).GetContainer())
@@ -1022,17 +1056,9 @@ bool HdCyclesGeometry<Base, CyclesBase>::UseInstanceArrays(HdSceneDelegate *scen
   if (!bake.object.empty() && (path == bake.object || path == bake.cage)) {
     return false;
   }
-  /* Every native instancer has the list; only a linked instance has a category in it. */
-  if (const HdInstanceCategoriesSchema schema = HdInstanceCategoriesSchema::GetFromParent(
-          GetPrim(sceneDelegate, instancer->GetId()).dataSource))
-  {
-    const HdVectorDataSourceHandle values = schema.GetCategoriesValues();
-    for (size_t i = 0; values && i < values->GetNumElements(); ++i) {
-      HdCategoriesSchema categories(HdContainerDataSource::Cast(values->GetElement(i)));
-      if (categories && !categories.GetIncludedCategoryNames().empty()) {
-        return false;
-      }
-    }
+  /* Instances linked alike are linked as one (Sync gives the prototype their categories); else an object each. */
+  if (!SharedInstanceCategories(GetPrim(sceneDelegate, instancer->GetId()).dataSource)) {
+    return false;
   }
   for (int depth = 0; instancer && depth < 16; ++depth) {
     if (instancer->HasInstanceSettings()) {
