@@ -279,9 +279,13 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
   rebuild = topology || ((dirtyBits & HdChangeTracker::DirtyPoints) &&
                          _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE);
 
-  /* The place a subdivided mesh is split for. With Adaptive Subdivision its present one whenever it
-   * is split; a mesh that only moved is split again in final frames, not in viewers. */
-  if (_geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE && !_instances.empty()) {
+  /* The place a subdivided mesh is split for, if it is split for one (not in object space). With
+   * Adaptive Subdivision its present one whenever it is split; a mesh that only moved is split
+   * again in final frames, not in viewers. */
+  if (_geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE &&
+      _geom->get_subd_adaptive_space() == Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL &&
+      !_instances.empty())
+  {
     const bool split = _geom->need_tessellation();
     if (topology || (_adaptiveSubdivision && (split || _session->IsFinalRender()))) {
       _geom->set_subd_objecttoworld(FirstInstanceTransform());
@@ -292,7 +296,9 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
 
 void HdCyclesMesh::TagAdaptiveSubdivision(Scene *scene)
 {
-  if (_geom && _adaptiveSubdivision && _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE) {
+  if (_geom && _adaptiveSubdivision && _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE &&
+      _geom->get_subd_adaptive_space() == Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL)
+  {
     _geom->tag_subd_dicing_rate_modified();
     _geom->tag_update(scene, true);
   }
@@ -619,6 +625,23 @@ void HdCyclesMesh::PopulateTopology(HdSceneDelegate *sceneDelegate)
   }
   const float dicingScale = std::max(
       0.0f, VtValue::Cast<float>(dicingRate).GetWithDefault(1.0f));
+  /* Blender's Adaptive Space: "pixel", or "object" for edges of a length in the space of the object,
+   * whatever the camera and the place, so the instances of a mesh share a split that fits all. */
+  const VtValue adaptiveSpace = GetObjectSetting(primvars, "adaptive_space");
+  const std::string space = adaptiveSpace.IsHolding<TfToken>() ?
+                                adaptiveSpace.UncheckedGet<TfToken>().GetString() :
+                                adaptiveSpace.GetWithDefault(std::string("pixel"));
+  const bool objectSpace = adaptive && space == "object";
+  if (adaptive && !objectSpace && space != "pixel") {
+    TF_WARN("Unknown adaptive_space \"%s\" on %s, taken as \"pixel\"",
+            space.c_str(),
+            GetId().GetText());
+  }
+  // Blender's default and smallest length
+  const float edgeLength = std::max(
+      0.0001f,
+      VtValue::Cast<float>(GetObjectSetting(primvars, "adaptive_object_edge_length"))
+          .GetWithDefault(0.01f));
   if (adaptive) {
     refineLevel = std::max(refineLevel, 1);
     /* Houdini's SOP Import authors polygon meshes as "none": dice them flat (Blender's Simple
@@ -880,13 +903,17 @@ void HdCyclesMesh::PopulateTopology(HdSceneDelegate *sceneDelegate)
         fvar == PxOsdOpenSubdivTokens->all          ? Mesh::SUBDIVISION_FVAR_LINEAR_ALL :
                                                       Mesh::SUBDIVISION_FVAR_LINEAR_CORNERS_PLUS1);
 
-    /* Diced in pixels of the dicing camera (the render camera, HdCyclesRenderPass). */
+    /* Diced in pixels of the dicing camera (the render camera, HdCyclesRenderPass), or in object
+     * space. */
     const HdCyclesSession::DicingSettings &dicing = _session->GetDicing();
-    _geom->set_subd_adaptive_space(Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL);
+    _geom->set_subd_adaptive_space(objectSpace ? Mesh::SUBDIVISION_ADAPTIVE_SPACE_OBJECT :
+                                                 Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL);
     if (adaptive) {
-      // Like Blender, at least 0.1 pixels
-      _geom->set_subd_dicing_rate(std::max(
-          0.1f, (_session->IsViewport() ? dicing.previewRate : dicing.rate) * dicingScale));
+      /* Like Blender, at least 0.1 pixels. The object's dicing_rate is Blender's Pixel Size: the
+       * edge length takes its place in object space. */
+      const float rate = _session->IsViewport() ? dicing.previewRate : dicing.rate;
+      _geom->set_subd_dicing_rate(objectSpace ? std::max(1e-6f, edgeLength * rate) :
+                                                std::max(0.1f, rate * dicingScale));
       _geom->set_subd_max_level(dicing.maxLevel);
     }
     else {

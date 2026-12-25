@@ -2488,6 +2488,86 @@ def test_dicing_camera_and_offscreen_scale(render):
     assert abs(fine / plain - 1) < 0.05 and coarse < 0.5 * plain, (plain, fine, coarse)
 
 
+def test_adaptive_space_object(render):
+    """Blender's Adaptive Space Object: edges of a length in the object's space. The camera and the ball's place and size
+    neither change the split nor start a new one, the render's Dicing Rate multiplies the length, a mesh without a
+    subdivision scheme is split flat, displacement works on it, and an instancer's placements share one split."""
+    import numpy as np
+
+    rate = "        float primvars:cycles:object:dicing_rate = 4"
+    space = """        token primvars:cycles:object:adaptive_space = "object" (interpolation = "constant")
+        float primvars:cycles:object:adaptive_object_edge_length = 0.1 (interpolation = "constant")
+"""
+
+    def ball(length=None, **settings):
+        stage = diced_ball(**settings)
+        assert rate in stage
+        stage = stage.replace(rate, space + rate, 1)
+        return stage if length is None else stage.replace("edge_length = 0.1", f"edge_length = {length}", 1)
+
+    def seen(name, stage, frames="1", **options):
+        return render(f"space_{name}", stage, size=(96, 96), samples=16, frames=frames, extra=("--stats",), **options)
+
+    def splits():
+        return render.output.count("(tessellation and tangents)")
+
+    near, far = (seen(name, ball(settings=f'string cycles:dicing_camera = "/world/{name}"')) for name in ("near", "far"))
+    assert near.mean() > 0.01 and np.abs(near - far).max() < 1e-4, ("the camera's", near.mean(), far.mean())
+    coarse, half = (seen(name, stage).mean() for name, stage in
+                    (("rate", ball(settings="float cycles:dicing_rate = 2")), ("length", ball(0.2))))
+    assert coarse < 0.7 * near.mean() and abs(coarse / half - 1) < 0.01, ("the rate", near.mean(), coarse, half)
+
+    moving = ball(eye="{ 1: (0, 0, 20), 2: (0, 0, 10), 3: (0, 0, 5) }", ball="{ 1: (3, 0, 0), 2: (1, 0, 0), 3: (0, 0, 0) }")
+    order = 'uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]'
+    assert order in moving
+    moving = moving.replace(order, "float3 xformOp:scale.timeSamples = { 1: (3, 3, 3), 3: (1, 1, 1) }\n        "
+                            + order.replace('XYZ"', 'XYZ", "xformOp:scale"'), 1)
+    run = seen("run", moving, "1-3")
+    assert splits() == 1, ("a move starts a split", splits())
+    assert np.abs(run - near).max() < 1e-4, ("the place's", run.mean(), near.mean())
+
+    flat = ball().replace('subdivisionScheme = "catmullClark"', 'subdivisionScheme = "none"', 1)
+    off = flat.replace("use_adaptive_subdivision = 1", "use_adaptive_subdivision = 0", 1)
+    split, plain = seen("flat", flat).mean(), seen("flat_off", off).mean()
+    assert split > 3 * plain, ("without a scheme", split, plain)
+
+    bumps = """        token outputs:cycles:displacement.connect = </world/mat/bumps.outputs:displacement>
+        uniform token config:cycles:displacement_method = "true"
+        def Shader "noise"
+        {
+            uniform token info:id = "cycles_noise_texture"
+            float inputs:scale = 4
+            float outputs:fac
+        }
+        def Shader "bumps"
+        {
+            uniform token info:id = "cycles_displacement"
+            float inputs:height.connect = </world/mat/noise.outputs:fac>
+            float inputs:midlevel = 0
+            float inputs:scale = 1
+            vector3f outputs:displacement
+        }
+"""
+    grown = seen("displaced", ball().replace("        token outputs:cycles:surface", bumps + "        token outputs:cycles:surface", 1))
+    covered = [int((picture.max(axis=2) > 0).sum()) for picture in (near, grown)]
+    assert covered[1] > 1.1 * covered[0], ("displacement", covered)
+
+    places = ", ".join(f"({x}, {y}, {-3 * z})" for z in range(5) for x in range(-4, 5, 2) for y in range(-4, 5, 2))
+    for name, text in (("object", ball(eye="{ 1: (0, 0, 40), 2: (0, 0, 20), 3: (0, 0, 15) }")),
+                       ("pixel", diced_ball(eye="{ 1: (0, 0, 40), 2: (0, 0, 20), 3: (0, 0, 15) }"))):
+        start, end = text.index('    def Mesh "ball"'), text.index('    def Material "mat"')
+        forest = text[:start] + f"""    def PointInstancer "forest"
+    {{
+        rel prototypes = </world/forest/ball>
+        int[] protoIndices = {[0] * 125}
+        point3f[] positions = [{places}]
+{text[start:end]}    }}
+""" + text[end:]
+        picture = seen(f"forest_{name}", forest, "1-3")
+        assert "placed 1 nested 1 (125 instances)" in render.output, (name, render.output[-600:])
+        assert picture.mean() > 0.01 and splits() == (1 if name == "object" else 3), (name, picture.mean(), splits())
+
+
 def test_a_custom_lens_is_split_by_the_projection(render):
     """A camera with a custom lens (an OSL camera shader: the shipped Physical Lens, without distortion the same picture
     as the projection) splits as the camera without it. Twice as fine in a square image, more in a wide one, before."""
@@ -2999,7 +3079,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
          test_dicing_camera_and_offscreen_scale, test_frames_of_a_run_are_split_as_alone,
          test_a_mesh_split_again_is_shaded_as_alone,
-         test_a_custom_lens_is_split_by_the_projection, test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_adaptive_space_object, test_a_custom_lens_is_split_by_the_projection, test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,

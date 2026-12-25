@@ -568,6 +568,8 @@ void HdCyclesGeometry<Base, CyclesBase>::UpdateObjectSettings(
       "motion_steps",
       "use_adaptive_subdivision",
       "dicing_rate",
+      "adaptive_space",
+      "adaptive_object_edge_length",
       "volume_step_size",
   };
   static const std::string prefix = "cycles:object:";
