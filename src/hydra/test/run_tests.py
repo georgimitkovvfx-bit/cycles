@@ -2369,11 +2369,12 @@ def test_more_light_link_sets_than_cycles_holds(render):
     assert (lit, dark) == (count - 3, 3), (lit, dark, [round(v, 3) for v in values])
 
 
-def diced_ball(place: str = "(0, 0, 0)", eye: str = "(0, 0, 5)", settings: str = "", ball: str = "(0, 0, 0)") -> str:
+def diced_ball(place: str = "(0, 0, 0)", eye: str = "(0, 0, 5)", settings: str = "", ball: str = "(0, 0, 0)",
+               swell: bool = False) -> str:
     """A cube smoothed into a ball by Adaptive Subdivision, its triangles' edges glowing: the finer it is split, the
     brighter the picture. ``place`` moves the ball and the cameras together, ``eye`` the camera "cam" and ``ball`` the
-    ball inside that (values or time samples); "near" and "far" are cameras for the Dicing Camera setting, "away" looks
-    the other way."""
+    ball inside that (values or time samples), ``swell`` its points a little at frame 2, which splits it again; "near"
+    and "far" are cameras for the Dicing Camera setting, "away" looks the other way."""
     def moved(value: str) -> str:
         return f"translate.timeSamples = {value}" if value.startswith("{") else f"translate = {value}"
 
@@ -2390,6 +2391,11 @@ def diced_ball(place: str = "(0, 0, 0)", eye: str = "(0, 0, 5)", settings: str =
     }}
 """
 
+    def cube(size: float) -> str:
+        return "[" + ", ".join(f"({x * size}, {y * size}, {z * size})" for y, z in ((-1, 1), (1, 1), (1, -1), (-1, -1))
+                               for x in (-1, 1)) + "]"
+
+    points = f"points.timeSamples = {{ 1: {cube(1)}, 2: {cube(1.01)} }}" if swell else f"points = {cube(1)}"
     return (HEADER % 1).replace("    metersPerUnit", '    renderSettingsPrimPath = "/Render/settings"\n'
                                                      "    metersPerUnit", 1) + f"""def Xform "world"
 {{
@@ -2401,7 +2407,7 @@ def diced_ball(place: str = "(0, 0, 0)", eye: str = "(0, 0, 5)", settings: str =
     {{
         int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
         int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
-        point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]
+        point3f[] {points}
         uniform token subdivisionScheme = "catmullClark"
         bool primvars:cycles:object:use_adaptive_subdivision = 1 (interpolation = "constant")
         float primvars:cycles:object:dicing_rate = 4 (interpolation = "constant")
@@ -2441,7 +2447,7 @@ def Scope "Render"
 def test_adaptive_subdivision_is_measured_from_the_render_camera(render):
     """The Dicing Rate is in pixels of the render camera (cycles_usd_render never told Cycles which: every mesh was
     split for a camera of 1024 x 512 pixels at the origin). A ball and its camera 1000 units away are split as at the
-    origin, a larger image splits finer, and frame 2 of a run is frame 2 alone."""
+    origin, a larger image splits finer, and a mesh split again in frame 2 of a run is split for that frame's camera."""
     def split(name, stage, size=(96, 96), **options):
         return render(f"dicing_{name}", stage, size=size, samples=16, **options)
 
@@ -2458,9 +2464,9 @@ def test_adaptive_subdivision_is_measured_from_the_render_camera(render):
     whole = split("whole", diced_ball(), size=(192, 192))
     assert abs(crop[:, 48:144].mean() / whole[48:144, 48:144].mean() - 1) < 0.05, "the window of the render settings"
 
-    moving = diced_ball("{ 1: (0, 0, 0), 2: (1000, 0, 0) }")
-    run, alone = split("run", moving, frames="1-2"), split("alone", moving, frames="2")
-    assert abs(run - alone).max() < 1e-4, abs(run - alone).max()
+    coming = diced_ball(eye="{ 1: (0, 0, 40), 2: (0, 0, 5) }", swell=True)
+    run, alone = split("run", coming, frames="1-2").mean(), split("alone", coming, frames="2").mean()
+    assert abs(run / alone - 1) < 0.02, ("the camera of each frame", run, alone)
 
 
 def test_dicing_camera_and_offscreen_scale(render):
