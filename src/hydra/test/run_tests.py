@@ -2369,6 +2369,119 @@ def test_more_light_link_sets_than_cycles_holds(render):
     assert (lit, dark) == (count - 3, 3), (lit, dark, [round(v, 3) for v in values])
 
 
+def diced_ball(place: str = "(0, 0, 0)", eye: str = "(0, 0, 5)", settings: str = "", ball: str = "(0, 0, 0)") -> str:
+    """A cube smoothed into a ball by Adaptive Subdivision, its triangles' edges glowing: the finer it is split, the
+    brighter the picture. ``place`` moves the ball and the cameras together, ``eye`` the camera "cam" and ``ball`` the
+    ball inside that (values or time samples); "near" and "far" are cameras for the Dicing Camera setting, "away" looks
+    the other way."""
+    def moved(value: str) -> str:
+        return f"translate.timeSamples = {value}" if value.startswith("{") else f"translate = {value}"
+
+    def lens(name: str, position: str, turn: int = 0) -> str:
+        return f"""    def Camera "{name}"
+    {{
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 36
+        float2 clippingRange = (0.1, 100000)
+        double3 xformOp:{moved(position)}
+        float xformOp:rotateY = {turn}
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+    }}
+"""
+
+    return (HEADER % 1).replace("    metersPerUnit", '    renderSettingsPrimPath = "/Render/settings"\n'
+                                                     "    metersPerUnit", 1) + f"""def Xform "world"
+{{
+    double3 xformOp:{moved(place)}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+{lens("cam", eye)}{lens("near", "(0, 0, 5)")}{lens("far", "(0, 0, 40)")}{lens("away", "(0, 0, 5)", 180)}    def Mesh "ball" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]
+        uniform token subdivisionScheme = "catmullClark"
+        bool primvars:cycles:object:use_adaptive_subdivision = 1 (interpolation = "constant")
+        float primvars:cycles:object:dicing_rate = 4 (interpolation = "constant")
+        rel material:binding = </world/mat>
+        double3 xformOp:{moved(ball)}
+        float3 xformOp:rotateXYZ = (25, 35, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }}
+    def Material "mat"
+    {{
+        token outputs:cycles:surface.connect = </world/mat/glow.outputs:emission>
+        def Shader "edges"
+        {{
+            uniform token info:id = "cycles_wireframe"
+            float inputs:size = 0.005
+            float outputs:fac
+        }}
+        def Shader "glow"
+        {{
+            uniform token info:id = "cycles_emission"
+            color3f inputs:color = (1, 1, 1)
+            float inputs:strength.connect = </world/mat/edges.outputs:fac>
+            token outputs:emission
+        }}
+    }}
+}}
+def Scope "Render"
+{{
+    def RenderSettings "settings"
+    {{
+        {settings}
+    }}
+}}
+"""
+
+
+def test_adaptive_subdivision_is_measured_from_the_render_camera(render):
+    """The Dicing Rate is in pixels of the render camera (cycles_usd_render never told Cycles which: every mesh was
+    split for a camera of 1024 x 512 pixels at the origin). A ball and its camera 1000 units away are split as at the
+    origin, a larger image splits finer, and frame 2 of a run is frame 2 alone."""
+    def split(name, stage, size=(96, 96), **options):
+        return render(f"dicing_{name}", stage, size=size, samples=16, **options)
+
+    near = split("origin", diced_ball())
+    away = split("away", diced_ball("(1000, 0, 0)"))
+    assert near.mean() > 0.01, near.mean()
+    assert abs(away.mean() / near.mean() - 1) < 0.05, (near.mean(), away.mean())
+    large = split("large", diced_ball("(1000, 0, 0)"), size=(384, 384))
+    assert large.mean() > 2 * away.mean(), (away.mean(), large.mean())
+
+    # The render settings' window: cropped to the image's 2:1, the ball is twice as large as fitted into it, so are
+    # its pixels: split as in the image twice as high.
+    crop = split("crop", diced_ball(settings='token aspectRatioConformPolicy = "cropAperture"'), size=(192, 96))
+    whole = split("whole", diced_ball(), size=(192, 192))
+    assert abs(crop[:, 48:144].mean() / whole[48:144, 48:144].mean() - 1) < 0.05, "the window of the render settings"
+
+    moving = diced_ball("{ 1: (0, 0, 0), 2: (1000, 0, 0) }")
+    run, alone = split("run", moving, frames="1-2"), split("alone", moving, frames="2")
+    assert abs(run - alone).max() < 1e-4, abs(run - alone).max()
+
+
+def test_dicing_camera_and_offscreen_scale(render):
+    """Dicing Camera (cycles:dicing_camera) and Offscreen Scale (cycles:offscreen_dicing_scale) in final frames: split
+    for another camera eight times as far, for one that looks away (behind it: coarser with the scale), and as without
+    the setting for one that stands where the render camera does or does not exist."""
+    def split(name, settings):
+        return render(f"dicing_camera_{name}", diced_ball("(1000, 0, 0)", settings=settings), size=(96, 96),
+                      samples=16).mean()
+
+    plain = split("none", "")
+    same = split("same", 'string cycles:dicing_camera = "/world/near"')
+    missing = split("missing", 'string cycles:dicing_camera = "/world/nothing"')
+    assert abs(same / plain - 1) < 1e-3 and abs(missing / plain - 1) < 1e-3, (plain, same, missing)
+    far = split("far", 'string cycles:dicing_camera = "/world/far"')
+    assert far < 0.5 * plain, (plain, far)
+    away = 'string cycles:dicing_camera = "/world/away"\n        float cycles:offscreen_dicing_scale = '
+    fine, coarse = split("away_1", away + "1"), split("away_8", away + "8")
+    assert abs(fine / plain - 1) < 0.05 and coarse < 0.5 * plain, (plain, fine, coarse)
+
+
 def test_render_products(render):
     """--products (USD Nodes plan 33 › H2): one render, every RenderProduct of the stage's settings written to its own
     productName (husk's frame tokens) with its own RenderVars — the beauty alone as plain RGBA, the IDs as a
@@ -2727,7 +2840,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_instance_arrays_between_frames,
          test_scattered_instanceable_assets_nest, test_small_instance_arrays_are_expanded,
          test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
-         test_embedded_stage_renders_as_the_delegate, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
+         test_dicing_camera_and_offscreen_scale, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,

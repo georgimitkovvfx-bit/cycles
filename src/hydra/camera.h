@@ -12,6 +12,7 @@
 
 #include <pxr/base/gf/camera.h>
 #include <pxr/imaging/hd/camera.h>
+#include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/timeSampleArray.h>
 
 #include <string>
@@ -43,6 +44,13 @@ class HdCyclesCamera final : public PXR_NS::HdCamera {
                                   const std::vector<PXR_NS::GfVec4d> &clipPlanes,
                                   CCL_NS::Camera *cam,
                                   float aspectRatio = 0.0f);
+
+  /* Sets the scene's dicing camera from its render camera, or from the Dicing Camera setting's
+   * camera, and the Offscreen Scale. Whatever renders a scene calls it after each time it applied
+   * the render camera: without it Cycles dices for a default camera at the origin. */
+  static void ApplyDicingCamera(PXR_NS::HdRenderParam *renderParam,
+                                PXR_NS::HdRenderIndex *renderIndex,
+                                float aspectRatio = 0.0f);
 
   /* USD camera exposure as a multiplier of the film exposure (1 without a camera prim). */
   float GetExposureScale() const

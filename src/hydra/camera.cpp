@@ -906,6 +906,33 @@ void HdCyclesCamera::ApplyCameraSettings(HdRenderParam *renderParam,
   cam->set_motion_time_offset(FLT_MAX);
 }
 
+void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
+                                       HdRenderIndex *renderIndex,
+                                       const float aspectRatio)
+{
+  const HdCyclesSession *const param = static_cast<HdCyclesSession *>(renderParam);
+  Scene *const scene = param->session->scene.get();
+
+  /* Adaptive subdivision dices in pixels of the render camera, like Blender's default dicing
+   * camera, or of the Dicing Camera setting's camera (with the render resolution). Only
+   * tessellation reads it, so changes do not restart the render. */
+  for (const SocketType &socket : scene->camera->type->inputs) {
+    // Setting an array takes it from the camera; dicing needs none (motion, shutter curve)
+    if (!socket.is_array()) {
+      scene->dicing_camera->set_value(socket, *scene->camera, socket);
+    }
+  }
+  const std::string &path = param->GetDicing().camera;
+  if (!path.empty() && SdfPath::IsValidPathString(path)) {
+    if (const auto *const camera = static_cast<const HdCyclesCamera *>(
+            renderIndex->GetSprim(HdPrimTypeTokens->camera, SdfPath(path))))
+    {
+      camera->ApplyCameraSettings(renderParam, scene->dicing_camera, CameraUtilFit, aspectRatio);
+    }
+  }
+  scene->dicing_camera->set_offscreen_dicing_scale(param->GetDicing().offscreenScale);
+}
+
 bool HdCyclesCamera::ApplyCyclesSettings(const CyclesSettings &settings, Camera *cam, Scene *scene)
 {
   // Bokeh shape of the depth of field
