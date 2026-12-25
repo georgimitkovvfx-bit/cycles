@@ -5,10 +5,10 @@
 
 #include "hydra/camera.h"
 #include "device/device.h"
+#include "hydra/mesh.h"
 #include "hydra/session.h"
 #include "hydra/util.h"
 #include "scene/camera.h"
-#include "scene/mesh.h"
 #include "scene/scene.h"
 #include "session/session.h"
 #include "util/path.h"
@@ -953,10 +953,21 @@ void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
   }
   const std::string &path = param->GetDicing().camera;
   if (!path.empty() && SdfPath::IsValidPathString(path)) {
-    if (const auto *const camera = static_cast<const HdCyclesCamera *>(
+    if (const auto *const dicingCamera = static_cast<const HdCyclesCamera *>(
             renderIndex->GetSprim(HdPrimTypeTokens->camera, SdfPath(path))))
     {
-      camera->ApplyCameraSettings(renderParam, scene->dicing_camera, CameraUtilFit, aspectRatio);
+      /* Nothing of the render camera but the resolution: what the prim does not set (the field of
+       * view of an orthographic camera) would change with the shot. */
+      for (const SocketType &socket : scene->dicing_camera->type->inputs) {
+        if (!socket.is_array()) {
+          scene->dicing_camera->set_default_value(socket);
+        }
+      }
+      scene->dicing_camera->tag_modified();
+      scene->dicing_camera->set_full_width(scene->camera->get_full_width());
+      scene->dicing_camera->set_full_height(scene->camera->get_full_height());
+      dicingCamera->ApplyCameraSettings(
+          renderParam, scene->dicing_camera, CameraUtilFit, aspectRatio);
     }
   }
   scene->dicing_camera->set_offscreen_dicing_scale(param->GetDicing().offscreenScale);
@@ -967,16 +978,11 @@ void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
   if (!param->IsFinalRender() || !dicing_changed(previous, *scene->dicing_camera)) {
     return;
   }
-  for (Geometry *geom : scene->geometry) {
-    if (!geom->is_mesh()) {
-      continue;
-    }
-    Mesh *const mesh = static_cast<Mesh *>(geom);
-    if (mesh->get_subdivision_type() != Mesh::SUBDIVISION_NONE &&
-        mesh->get_subd_adaptive_space() == Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL)
+  for (const SdfPath &id : renderIndex->GetRprimIds()) {
+    if (const auto mesh = dynamic_cast<HdCyclesMesh *>(
+            const_cast<HdRprim *>(renderIndex->GetRprim(id))))
     {
-      mesh->tag_subd_dicing_rate_modified();
-      mesh->tag_update(scene, true);
+      mesh->TagAdaptiveSubdivision(scene);
     }
   }
 }

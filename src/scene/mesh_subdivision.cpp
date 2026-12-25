@@ -11,9 +11,43 @@
 #include "subd/split.h"
 
 #include "util/algorithm.h"
+#include "util/string.h"
 #include "util/vector.h"
 
 CCL_NAMESPACE_BEGIN
+
+/* Tangents and the undisplaced position and normal are derived from the triangles, and only when
+ * missing: those of an earlier tessellation would stay, with the size but not the values of the
+ * new one. */
+static void remove_attributes_of_triangles(AttributeSet &attributes)
+{
+  for (auto it = attributes.attributes.begin(); it != attributes.attributes.end();) {
+    const auto attr = it++;
+    switch (attr->std) {
+      case ATTR_STD_UV_TANGENT:
+      case ATTR_STD_UV_TANGENT_SIGN:
+      case ATTR_STD_UV_TANGENT_UNDISPLACED:
+      case ATTR_STD_UV_TANGENT_SIGN_UNDISPLACED:
+      case ATTR_STD_POSITION_UNDISPLACED:
+      case ATTR_STD_NORMAL_UNDISPLACED:
+        attributes.remove(attr);
+        break;
+      case ATTR_STD_NONE:
+        /* Of named UV maps, see Mesh::update_tangents(). */
+        for (const char *postfix :
+             {".tangent", ".tangent_sign", ".undisplaced_tangent", ".undisplaced_tangent_sign"})
+        {
+          if (string_endswith(attr->name.string(), postfix)) {
+            attributes.remove(attr);
+            break;
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+}
 
 void Mesh::tessellate(SubdParams &params)
 {
@@ -24,6 +58,8 @@ void Mesh::tessellate(SubdParams &params)
   if (num_faces == 0) {
     return;
   }
+
+  remove_attributes_of_triangles(attributes);
 
 #ifdef WITH_OPENSUBDIV
   OsdMesh osd_mesh(*this);

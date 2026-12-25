@@ -279,14 +279,22 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
   rebuild = topology || ((dirtyBits & HdChangeTracker::DirtyPoints) &&
                          _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE);
 
-  /* The place a subdivided mesh is split for: its present one whenever it is split. A mesh that
-   * only moved is split again in final frames, not in viewers. */
+  /* The place a subdivided mesh is split for. With Adaptive Subdivision its present one whenever it
+   * is split; a mesh that only moved is split again in final frames, not in viewers. */
   if (_geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE && !_instances.empty()) {
     const bool split = _geom->need_tessellation();
-    if (split || _session->IsFinalRender()) {
+    if (topology || (_adaptiveSubdivision && (split || _session->IsFinalRender()))) {
       _geom->set_subd_objecttoworld(FirstInstanceTransform());
       rebuild |= !split && _geom->need_tessellation();
     }
+  }
+}
+
+void HdCyclesMesh::TagAdaptiveSubdivision(Scene *scene)
+{
+  if (_geom && _adaptiveSubdivision && _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE) {
+    _geom->tag_subd_dicing_rate_modified();
+    _geom->tag_update(scene, true);
   }
 }
 

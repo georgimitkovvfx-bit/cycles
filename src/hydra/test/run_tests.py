@@ -2501,14 +2501,85 @@ def test_frames_of_a_run_are_split_as_alone(render):
         assert alone > 0.01 and abs(run / alone - 1) < 0.02, (name, run, alone)
 
 
+def test_a_mesh_split_again_is_shaded_as_alone(render):
+    """What Cycles derives from the split mesh (the tangents of a normal map, the place and normal before displacement)
+    is made anew with each split: a run whose camera comes near, against its last frame alone, pixel by pixel. They
+    stayed the ones of the split before, so a normal map or a displaced surface was wrong from the second frame on."""
+    import numpy as np
+
+    coming = diced_ball(eye="{ 1: (0, 0, 20), 2: (0, 0, 10), 3: (0, 0, 5) }")
+    uvs = ", ".join(["(0, 0), (1, 0), (1, 1), (0, 1)"] * 6)
+    points, mat = "        uniform token subdivisionScheme", coming.index('    def Material "mat"')
+    coming = coming[:mat].replace(points, f"        texCoord2f[] primvars:st = [{uvs}] "
+                                          f'(interpolation = "faceVarying")\n{points}', 1) + coming[mat:]
+    start, end = coming.index('        def Shader "edges"'), coming.index('        def Shader "glow"')
+
+    def shown(nodes, normal, terminal=""):
+        """The ball glows in the colours of ``normal``."""
+        seen = f"""        def Shader "seen"
+        {{
+            uniform token info:id = "cycles_vector_math"
+            token inputs:math_type = "multiply_add"
+            vector3f inputs:vector1.connect = </world/mat/{normal}.outputs:normal>
+            vector3f inputs:vector2 = (0.5, 0.5, 0.5)
+            vector3f inputs:vector3 = (0.5, 0.5, 0.5)
+            vector3f outputs:vector
+        }}
+"""
+        text = coming[:start] + nodes + seen + coming[end:]
+        text = text.replace("color3f inputs:color = (1, 1, 1)", "color3f inputs:color.connect = </world/mat/seen.outputs:vector>")
+        text = text.replace("float inputs:strength.connect = </world/mat/edges.outputs:fac>", "float inputs:strength = 1")
+        return text.replace("        token outputs:cycles:surface.connect", terminal + "        token outputs:cycles:surface.connect", 1)
+
+    cases = {"normal_map": shown("""        def Shader "map"
+        {
+            uniform token info:id = "cycles_normal_map"
+            color3f inputs:color = (0.85, 0.6, 0.8)
+            vector3f outputs:normal
+        }
+""", "map"), "displacement": shown("""        def Shader "place"
+        {
+            uniform token info:id = "cycles_geometry"
+            point3f outputs:position
+            vector3f outputs:normal
+        }
+        def Shader "noise"
+        {
+            uniform token info:id = "cycles_noise_texture"
+            point3f inputs:vector.connect = </world/mat/place.outputs:position>
+            float inputs:scale = 4
+            float outputs:fac
+        }
+        def Shader "bumps"
+        {
+            uniform token info:id = "cycles_displacement"
+            float inputs:height.connect = </world/mat/noise.outputs:fac>
+            float inputs:scale = 0.4
+            vector3f outputs:displacement
+        }
+""", "place", """        uniform token config:cycles:displacement_method = "both"
+        token outputs:cycles:displacement.connect = </world/mat/bumps.outputs:displacement>
+""")}
+    for name, stage in cases.items():
+        run, alone = (render(f"shaded_{name}_{kind}", stage, size=(96, 96), samples=16, frames=frames)
+                      for kind, frames in (("run", "1-3"), ("alone", "3")))
+        assert alone.std() > 0.05, (name, "no picture of the normals", alone.mean(), alone.std())
+        assert (off := float(np.abs(run - alone).mean())) < 1e-4, (name, off)
+
+
 def test_only_what_changes_the_split_splits_again(render):
     """How often a run of three frames splits (--stats): each frame for a camera that moves; once for a still one, and
     once when a Dicing Camera stands still, however the render camera moves (the way to keep detail and render time
     steady over a shot)."""
     coming = "{ 1: (0, 0, 20), 2: (0, 0, 10), 3: (0, 0, 5) }"
     steady = 'string cycles:dicing_camera = "/world/near"'
+    flat = diced_ball(eye=coming, settings=steady).replace("float focalLength = 50", "float focalLength.timeSamples = "
+                                                           "{ 1: 50, 3: 35 }", 1)
+    flat = flat.replace('def Camera "near"\n    {\n', 'def Camera "near"\n    {\n        token projection = '
+                                                      '"orthographic"\n', 1)
+    assert "timeSamples = { 1: 50" in flat and "orthographic" in flat
     for name, stage, expected in (("moving", diced_ball(eye=coming), 3), ("still", diced_ball(), 1),
-                                  ("steady", diced_ball(eye=coming, settings=steady), 1)):
+                                  ("steady", diced_ball(eye=coming, settings=steady), 1), ("flat", flat, 1)):
         render(f"splits_{name}", stage, size=(64, 64), samples=1, frames="1-3", extra=("--stats",))
         assert (count := render.output.count("(tessellation and tangents)")) == expected, (name, count, expected)
 
@@ -2909,6 +2980,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
          test_dicing_camera_and_offscreen_scale, test_frames_of_a_run_are_split_as_alone,
+         test_a_mesh_split_again_is_shaded_as_alone,
          test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
