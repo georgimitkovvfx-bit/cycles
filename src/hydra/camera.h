@@ -47,7 +47,8 @@ class HdCyclesCamera final : public PXR_NS::HdCamera {
 
   /* Sets the scene's dicing camera from its render camera, or from the Dicing Camera setting's
    * camera, and the Offscreen Scale. Whatever renders a scene calls it after each time it applied
-   * the render camera: without it Cycles dices for a default camera at the origin. */
+   * the render camera: without it Cycles dices for a default camera at the origin. In final frames
+   * it has the meshes split again when that camera changed. */
   static void ApplyDicingCamera(PXR_NS::HdRenderParam *renderParam,
                                 PXR_NS::HdRenderIndex *renderIndex,
                                 float aspectRatio = 0.0f);

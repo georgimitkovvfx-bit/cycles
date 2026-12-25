@@ -8,6 +8,7 @@
 #include "hydra/session.h"
 #include "hydra/util.h"
 #include "scene/camera.h"
+#include "scene/mesh.h"
 #include "scene/scene.h"
 #include "session/session.h"
 #include "util/path.h"
@@ -906,12 +907,40 @@ void HdCyclesCamera::ApplyCameraSettings(HdRenderParam *renderParam,
   cam->set_motion_time_offset(FLT_MAX);
 }
 
+/* If meshes would be split differently for the two cameras. Not for the lens' focus, the shutter
+ * and the clipping range: those change over a shot in which nothing moves. */
+static bool dicing_changed(const Camera &a, const Camera &b)
+{
+  static const ustring ignored[] = {ustring("focaldistance"),
+                                    ustring("aperturesize"),
+                                    ustring("shuttertime"),
+                                    ustring("motion_time_offset"),
+                                    ustring("nearclip"),
+                                    ustring("farclip")};
+  for (const SocketType &socket : a.type->inputs) {
+    if (!socket.is_array() &&
+        std::find(std::begin(ignored), std::end(ignored), socket.name) == std::end(ignored) &&
+        !a.equals_value(b, socket))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
                                        HdRenderIndex *renderIndex,
                                        const float aspectRatio)
 {
   const HdCyclesSession *const param = static_cast<HdCyclesSession *>(renderParam);
   Scene *const scene = param->session->scene.get();
+
+  Camera previous;
+  for (const SocketType &socket : previous.type->inputs) {
+    if (!socket.is_array()) {
+      previous.set_value(socket, *scene->dicing_camera, socket);
+    }
+  }
 
   /* Adaptive subdivision dices in pixels of the render camera, like Blender's default dicing
    * camera, or of the Dicing Camera setting's camera (with the render resolution). Only
@@ -931,6 +960,25 @@ void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
     }
   }
   scene->dicing_camera->set_offscreen_dicing_scale(param->GetDicing().offscreenScale);
+
+  /* A mesh is split when it changes. In final frames also when the camera it is split for does,
+   * or a frame of a run kept the split of the first one. Compared by value: a Dicing Camera that
+   * stands still splits nothing again, however the render camera moves. */
+  if (!param->IsFinalRender() || !dicing_changed(previous, *scene->dicing_camera)) {
+    return;
+  }
+  for (Geometry *geom : scene->geometry) {
+    if (!geom->is_mesh()) {
+      continue;
+    }
+    Mesh *const mesh = static_cast<Mesh *>(geom);
+    if (mesh->get_subdivision_type() != Mesh::SUBDIVISION_NONE &&
+        mesh->get_subd_adaptive_space() == Mesh::SUBDIVISION_ADAPTIVE_SPACE_PIXEL)
+    {
+      mesh->tag_subd_dicing_rate_modified();
+      mesh->tag_update(scene, true);
+    }
+  }
 }
 
 bool HdCyclesCamera::ApplyCyclesSettings(const CyclesSettings &settings, Camera *cam, Scene *scene)

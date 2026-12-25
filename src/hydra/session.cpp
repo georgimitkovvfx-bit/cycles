@@ -301,6 +301,11 @@ HdCyclesSession::HdCyclesSession(Session *session_, const bool keep_nodes, const
 {
 }
 
+bool HdCyclesSession::IsFinalRender() const
+{
+  return !_viewport && session->params.background;
+}
+
 HdCyclesSession::HdCyclesSession(const SessionParams &params, const SceneParams &scene_params)
     : keep_nodes(false), _ownCyclesSession(true)
 {

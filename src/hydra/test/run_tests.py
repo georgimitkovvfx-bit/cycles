@@ -242,7 +242,7 @@ CURVES = """def Xform "world"
 
 class Renderer:
     def __init__(self, path: str, device: str, folder: Path, lib: Path):
-        self.path, self.device, self.folder = path, device, folder
+        self.path, self.device, self.folder, self.lib = path, device, folder, lib
         sys.path.insert(0, str(lib / "openimageio" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
                                / "site-packages"))
         import OpenImageIO  # noqa: F401  (fails early with a clear message)
@@ -2488,6 +2488,67 @@ def test_dicing_camera_and_offscreen_scale(render):
     assert abs(fine / plain - 1) < 0.05 and coarse < 0.5 * plain, (plain, fine, coarse)
 
 
+def test_frames_of_a_run_are_split_as_alone(render):
+    """In final frames a mesh is split for each frame's camera and its own place, as when the frame is rendered alone:
+    a camera that comes to a still ball, a ball that comes to a still camera, both far away with a ball that changes
+    its shape. Each run kept the split of its first frame, or the place of it."""
+    cases = {"camera": diced_ball(eye="{ 1: (0, 0, 40), 2: (0, 0, 20), 3: (0, 0, 5) }"),
+             "ball": diced_ball(ball="{ 1: (0, 0, -35), 2: (0, 0, -15), 3: (0, 0, 0) }"),
+             "shape": diced_ball("{ 1: (0, 0, 0), 2: (1000, 0, 0), 3: (1000, 0, 0) }", swell=True)}
+    for name, stage in cases.items():
+        run, alone = (render(f"split_{name}_{kind}", stage, size=(96, 96), samples=16, frames=frames).mean()
+                      for kind, frames in (("run", "1-3"), ("alone", "3")))
+        assert alone > 0.01 and abs(run / alone - 1) < 0.02, (name, run, alone)
+
+
+def test_only_what_changes_the_split_splits_again(render):
+    """How often a run of three frames splits (--stats): each frame for a camera that moves; once for a still one, and
+    once when a Dicing Camera stands still, however the render camera moves (the way to keep detail and render time
+    steady over a shot)."""
+    coming = "{ 1: (0, 0, 20), 2: (0, 0, 10), 3: (0, 0, 5) }"
+    steady = 'string cycles:dicing_camera = "/world/near"'
+    for name, stage, expected in (("moving", diced_ball(eye=coming), 3), ("still", diced_ball(), 1),
+                                  ("steady", diced_ball(eye=coming, settings=steady), 1)):
+        render(f"splits_{name}", stage, size=(64, 64), samples=1, frames="1-3", extra=("--stats",))
+        assert (count := render.output.count("(tessellation and tangents)")) == expected, (name, count, expected)
+
+
+def test_viewers_do_not_split_again(render):
+    """The same moves in a viewer (viewer_frames.py: USD's imaging engine and the Hydra plugin, no window and no GPU):
+    a camera or a ball that comes near keeps the split of frame 1. A ball split again anyway, because its shape
+    changes, is split for the place it has then. Needs the plugin beside the renderer and USD's Python modules."""
+    import numpy as np
+    import OpenImageIO as oiio
+
+    plugin = next((folder / "hydra" for folder in Path(render.path).parents[:2]
+                   if (folder / "hydra" / "plugInfo.json").is_file()), None)
+    python = f"python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    modules = next((folder for name in ("site-packages", "python", python)
+                    if ((folder := render.lib / "usd" / "lib" / name) / "pxr" / "UsdAppUtils").is_dir()), None)
+    if plugin is None or modules is None:
+        print("NOTE test_viewers_do_not_split_again: no Hydra plugin beside the renderer, or no USD Python modules")
+        return
+    environment = dict(os.environ, PXR_PLUGINPATH_NAME=str(plugin), CYCLES_DEVICE="CPU",
+                       PYTHONPATH=os.pathsep.join([str(modules), os.environ.get("PYTHONPATH", "")]))
+
+    def last(name, stage, *frames):
+        usd = render.folder / f"viewer_{name}.usda"
+        usd.write_text(stage)
+        image = render.folder / f"viewer_{name}_{len(frames)}.exr"
+        result = subprocess.run([sys.executable, str(HERE / "viewer_frames.py"), str(usd), str(image), *frames],
+                                capture_output=True, text=True, timeout=600, check=False, env=environment)
+        assert result.returncode == 0 and image.is_file(), f"{name}: {result.stdout[-1500:]}\n{result.stderr[-1500:]}"
+        return float(np.asarray(oiio.ImageBuf(str(image)).get_pixels(oiio.FLOAT))[..., :3].mean())
+
+    for name, stage in (("camera", diced_ball(eye="{ 1: (0, 0, 40), 2: (0, 0, 5) }")),
+                        ("ball", diced_ball(ball="{ 1: (0, 0, -35), 2: (0, 0, 0) }"))):
+        run, alone = last(name, stage, "1", "2"), last(name, stage, "2")
+        assert run < 0.5 * alone, (name, "split again", run, alone)
+    shape = diced_ball("{ 1: (0, 0, 0), 2: (1000, 0, 0) }", swell=True)
+    run, alone = last("shape", shape, "1", "2"), last("shape", shape, "2")
+    assert abs(run / alone - 1) < 0.05, ("its present place", run, alone)
+
+
 def test_render_products(render):
     """--products (USD Nodes plan 33 › H2): one render, every RenderProduct of the stage's settings written to its own
     productName (husk's frame tokens) with its own RenderVars — the beauty alone as plain RGBA, the IDs as a
@@ -2847,7 +2908,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_scattered_instanceable_assets_nest, test_small_instance_arrays_are_expanded,
          test_linked_instanceable_assets_nest, test_shader_aovs, test_nested_volumes, test_instance_random_ids,
          test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
-         test_dicing_camera_and_offscreen_scale, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_dicing_camera_and_offscreen_scale, test_frames_of_a_run_are_split_as_alone,
+         test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,

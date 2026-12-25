@@ -335,6 +335,10 @@ class HdCyclesSession final : public PXR_NS::HdRenderParam {
     return _viewport;
   }
 
+  /* Final frames (husk, cycles_usd_render): every frame of a run is split as finely as if it were
+   * rendered alone. Viewers keep the split while the camera or an object moves. */
+  bool IsFinalRender() const;
+
   void SetViewport(const bool viewport)
   {
     _viewport = viewport;

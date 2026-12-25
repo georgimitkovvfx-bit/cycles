@@ -278,6 +278,16 @@ void HdCyclesMesh::Populate(HdSceneDelegate *sceneDelegate, HdDirtyBits dirtyBit
    * of a refit. */
   rebuild = topology || ((dirtyBits & HdChangeTracker::DirtyPoints) &&
                          _geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE);
+
+  /* The place a subdivided mesh is split for: its present one whenever it is split. A mesh that
+   * only moved is split again in final frames, not in viewers. */
+  if (_geom->get_subdivision_type() != Mesh::SUBDIVISION_NONE && !_instances.empty()) {
+    const bool split = _geom->need_tessellation();
+    if (split || _session->IsFinalRender()) {
+      _geom->set_subd_objecttoworld(FirstInstanceTransform());
+      rebuild |= !split && _geom->need_tessellation();
+    }
+  }
 }
 
 void HdCyclesMesh::PopulatePoints(HdSceneDelegate *sceneDelegate)
@@ -874,9 +884,6 @@ void HdCyclesMesh::PopulateTopology(HdSceneDelegate *sceneDelegate)
     else {
       _geom->set_subd_dicing_rate(1.0f);
       _geom->set_subd_max_level(_topology.GetRefineLevel());
-    }
-    if (!_instances.empty()) {
-      _geom->set_subd_objecttoworld(FirstInstanceTransform());
     }
   }
 }
