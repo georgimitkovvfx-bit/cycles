@@ -2488,6 +2488,24 @@ def test_dicing_camera_and_offscreen_scale(render):
     assert abs(fine / plain - 1) < 0.05 and coarse < 0.5 * plain, (plain, fine, coarse)
 
 
+def test_a_custom_lens_is_split_by_the_projection(render):
+    """A camera with a custom lens (an OSL camera shader: the shipped Physical Lens, without distortion the same picture
+    as the projection) splits as the camera without it. Twice as fine in a square image, more in a wide one, before."""
+    if render.device not in ("CPU", "OPTIX"):
+        return  # no OSL cameras there
+    shader = render.folder / "lens.osl"
+    shader.write_text((HERE.parent / "resources" / "osl" / "hdcycles_physical_lens.osl").read_text(encoding="utf-8"),
+                      encoding="utf-8")
+    plain, start = diced_ball(), '    def Camera "cam"\n    {\n'
+    assert start in plain
+    lens = plain.replace(start, start + f"""        string primvars:cycles:camera:custom_script = "{shader.as_posix()}"
+        float primvars:cycles:camera:script:focal_length = 50
+""", 1)
+    without, with_lens = (render(f"custom_lens_{name}", stage, size=(160, 96), samples=16).mean()
+                          for name, stage in (("without", plain), ("with", lens)))
+    assert without > 0.01 and abs(with_lens / without - 1) < 0.03, (without, with_lens)
+
+
 def test_frames_of_a_run_are_split_as_alone(render):
     """In final frames a mesh is split for each frame's camera and its own place, as when the frame is rendered alone:
     a camera that comes to a still ball, a ball that comes to a still camera, both far away with a ball that changes
@@ -2981,7 +2999,7 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
          test_dicing_camera_and_offscreen_scale, test_frames_of_a_run_are_split_as_alone,
          test_a_mesh_split_again_is_shaded_as_alone,
-         test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_a_custom_lens_is_split_by_the_projection, test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,

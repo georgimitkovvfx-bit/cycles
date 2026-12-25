@@ -324,6 +324,8 @@ void HdCyclesRenderPass::_Execute(const HdRenderPassStateSharedPtr &renderPassSt
         }
       }
       camera->ApplyCameraSettings(_renderParam, scene->camera, windowPolicy, aspectRatio);
+      HdCyclesCamera::ApplyDicingCamera(
+          _renderParam, GetRenderIndex(), aspectRatio, camera, windowPolicy);
       exposureScale = camera->GetExposureScale();
     }
     else {
@@ -333,11 +335,10 @@ void HdCyclesRenderPass::_Execute(const HdRenderPassStateSharedPtr &renderPassSt
                                           renderPassState->GetClipPlanes(),
                                           scene->camera,
                                           aspectRatio);
+      HdCyclesCamera::ApplyDicingCamera(_renderParam, GetRenderIndex(), aspectRatio);
     }
 
     scene->film->set_exposure(_renderParam->GetFilmExposure() * exposureScale);
-
-    HdCyclesCamera::ApplyDicingCamera(_renderParam, GetRenderIndex(), aspectRatio);
 
     _renderParam->SetProjectionMatrix(renderPassState->GetProjectionMatrix());
 

@@ -1801,7 +1801,8 @@ int render(const Options &o)
     scene->camera->set_full_width(width);
     scene->camera->set_full_height(height);
     camera->ApplyCameraSettings(delegate.GetRenderParam(), scene->camera, window_policy);
-    HdCyclesCamera::ApplyDicingCamera(delegate.GetRenderParam(), render_index.get());
+    HdCyclesCamera::ApplyDicingCamera(
+        delegate.GetRenderParam(), render_index.get(), 0.0f, camera, window_policy);
     const double synced = time_dt() - frame_started;
 
     if (o.prepare_textures) {

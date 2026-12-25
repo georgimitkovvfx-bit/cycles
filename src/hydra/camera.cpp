@@ -930,7 +930,9 @@ static bool dicing_changed(const Camera &a, const Camera &b)
 
 void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
                                        HdRenderIndex *renderIndex,
-                                       const float aspectRatio)
+                                       const float aspectRatio,
+                                       const HdCyclesCamera *camera,
+                                       const CameraUtilConformWindowPolicy windowPolicy)
 {
   const HdCyclesSession *const param = static_cast<HdCyclesSession *>(renderParam);
   Scene *const scene = param->session->scene.get();
@@ -950,6 +952,12 @@ void HdCyclesCamera::ApplyDicingCamera(HdRenderParam *renderParam,
     if (!socket.is_array()) {
       scene->dicing_camera->set_value(socket, *scene->camera, socket);
     }
+  }
+  /* Cycles does not know the size of a custom lens' pixels, and its view plane is the whole image:
+   * taken for a projection's, meshes were diced twice as finely as asked for or more, and most of
+   * the image counted as offscreen. */
+  if (camera && scene->camera->get_camera_type() == CAMERA_CUSTOM) {
+    camera->ApplyCameraSettings(renderParam, scene->dicing_camera, windowPolicy, aspectRatio);
   }
   const std::string &path = param->GetDicing().camera;
   if (!path.empty() && SdfPath::IsValidPathString(path)) {
