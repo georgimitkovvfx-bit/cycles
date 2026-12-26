@@ -2568,6 +2568,36 @@ def test_adaptive_space_object(render):
         assert picture.mean() > 0.01 and splits() == (1 if name == "object" else 3), (name, picture.mean(), splits())
 
 
+def test_a_split_too_fine_is_an_error(render):
+    """Edges far too short for the size of a mesh (easy with Adaptive Space Object: a length in the units of the mesh)
+    give more triangles than an int can index: an error that names the mesh. The counts wrapped around, and Cycles ran
+    out of memory without saying why, or wrote outside of the arrays (a crash)."""
+    size, per_side = 10, 30
+    points = ", ".join(f"({x * size}, {y * size}, 0)" for y in range(per_side + 1) for x in range(per_side + 1))
+    corners = ", ".join(str(y * (per_side + 1) + x + c) for y in range(per_side) for x in range(per_side)
+                        for c in (0, 1, per_side + 2, 0, per_side + 2, per_side + 1))
+    usd = render.folder / "too_fine.usda"
+    usd.write_text(HEADER % 1 + f"""def Xform "world"
+{{
+    def Mesh "huge"
+    {{
+        int[] faceVertexCounts = {[3] * 2 * per_side ** 2}
+        int[] faceVertexIndices = [{corners}]
+        point3f[] points = [{points}]
+        uniform token subdivisionScheme = "none"
+        bool primvars:cycles:object:use_adaptive_subdivision = 1 (interpolation = "constant")
+        token primvars:cycles:object:adaptive_space = "object" (interpolation = "constant")
+        float primvars:cycles:object:adaptive_object_edge_length = 0.0001 (interpolation = "constant")
+    }}
+""" + camera(35, (0, -5, 5), (0, 0, 0)) + "}\n")
+    result = subprocess.run([render.path, str(usd), str(render.folder / "too_fine.####.exr"), "--frames", "1",
+                             "--resolution", "16x16", "--samples", "1", "--camera", "/world/cam", "--device",
+                             render.device], capture_output=True, text=True, timeout=600, check=False)
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "Out of memory" in output and "/world/huge" in output, \
+        (result.returncode, output[-800:])
+
+
 def test_a_custom_lens_is_split_by_the_projection(render):
     """A camera with a custom lens (an OSL camera shader: the shipped Physical Lens, without distortion the same picture
     as the projection) splits as the camera without it. Twice as fine in a square image, more in a wide one, before."""
@@ -3079,7 +3109,8 @@ TESTS = [test_dome_radiance, test_texture_colour_spaces, test_materialx, test_ma
          test_embedded_stage_renders_as_the_delegate, test_adaptive_subdivision_is_measured_from_the_render_camera,
          test_dicing_camera_and_offscreen_scale, test_frames_of_a_run_are_split_as_alone,
          test_a_mesh_split_again_is_shaded_as_alone,
-         test_adaptive_space_object, test_a_custom_lens_is_split_by_the_projection, test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
+         test_adaptive_space_object, test_a_split_too_fine_is_an_error,
+         test_a_custom_lens_is_split_by_the_projection, test_only_what_changes_the_split_splits_again, test_viewers_do_not_split_again, test_render_products, test_cycles_usd_render_for_a_farm,
          test_path_maps_for_a_mixed_farm, test_self_test,
          test_nested_placements_turned_emissive_between_frames,
          test_many_prototypes_of_a_moving_instancer_between_frames,

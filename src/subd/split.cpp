@@ -11,18 +11,38 @@
 
 #include "subd/subpatch.h"
 #include "util/algorithm.h"
+#include "util/log.h"
 
 #include "util/math.h"
 #include "util/types.h"
+
+#include <climits>
+#include <new>
 
 CCL_NAMESPACE_BEGIN
 
 /* DiagSplit */
 
+/* The corners of the triangles of a mesh are indexed by an int. A finer split (short edges in
+ * object space on a mesh with large coordinates) wrapped around and wrote outside of the arrays.
+ */
+static constexpr int MAX_TRIANGLES = INT_MAX / 3;
+
 DiagSplit::DiagSplit(const SubdParams &params_) : params(params_) {}
+
+void DiagSplit::fail_too_fine() const
+{
+  LOG_ERROR << "Adaptive subdivision splits mesh " << params.mesh->name << " into more than "
+            << MAX_TRIANGLES << " triangles or vertices: use a larger dicing rate or edge length, "
+            << "or fewer Max Subdivisions";
+  throw std::bad_alloc();
+}
 
 int DiagSplit::alloc_verts(int num)
 {
+  if (num > MAX_TRIANGLES - num_verts) {
+    fail_too_fine();
+  }
   const int index = num_verts;
   num_verts += num;
   return index;
@@ -76,7 +96,11 @@ void DiagSplit::alloc_subpatch(SubPatch &&sub)
 
   sub.inner_grid_vert_offset = alloc_verts(sub.calc_num_inner_verts());
   sub.triangles_offset = num_triangles;
-  num_triangles += sub.calc_num_triangles();
+  const int num = sub.calc_num_triangles();
+  if (num > MAX_TRIANGLES - num_triangles) {
+    fail_too_fine();
+  }
+  num_triangles += num;
 
   subpatches.push_back(std::move(sub));
 }

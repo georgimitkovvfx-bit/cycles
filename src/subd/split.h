@@ -34,6 +34,7 @@ class DiagSplit {
   int num_triangles = 0;
 
   /* Allocate vertices, edges and subpatches. */
+  [[noreturn]] void fail_too_fine() const;
   int alloc_verts(const int num);
   SubEdge *alloc_edge(const int v0, const int v1, const int depth, bool &was_missing);
   void alloc_edge(SubPatch::Edge *sub_edge,
